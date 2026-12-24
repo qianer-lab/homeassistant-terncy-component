@@ -96,6 +96,8 @@ class TerncyGateway(GatewayLed):
     LEGACY_RETRY_MAX = 30
     LEGACY_PING_INTERVAL = 30
     LEGACY_PONG_TIMEOUT = 10
+    LEGACY_SYNC_TIMEOUT = 5
+    LEGACY_SYNC_RETRY = (.5, 1, 2)
 
     def __init__(self, hass: HomeAssistant, config_entry: ConfigEntry):
         self.hass = hass
@@ -200,6 +202,8 @@ class TerncyGateway(GatewayLed):
         self._led_online.clear()
         for device in self.parsed_devices.values():
             device.set_available(False)
+        for entity in self.scenes.values():
+            entity.set_available(False)
         if self._legacy_refresh is not None:
             self._legacy_refresh.cancel()
             self._legacy_refresh = None
@@ -698,51 +702,78 @@ class TerncyGateway(GatewayLed):
                     self.async_create_task(self.async_get_button_led(eid))
                 self._led_discovered()
 
-    async def _fetch_data(self, ent_type: str) -> list:
-        response = await self.api.get_entities(ent_type, True)
-        if "rsp" not in response:
-            self.logger.warning("fetch %s error, response: %s", ent_type, response)
-        return response.get("rsp", {}).get("entities", [])
+    def _same_refresh_session(self, session):
+        return not self._stopped and session is not None and self.api._connection is session
+
+    async def _fetch_data(self, ent_type: str, session) -> list | None:
+        """Retry only read-only sync for this exact connection; never replay writes."""
+        for attempt, delay in enumerate((*self.LEGACY_SYNC_RETRY, None), start=1):
+            if not self._same_refresh_session(session):
+                return None
+            try:
+                response = await self.api.get_entities(
+                    ent_type, True, timeout=self.LEGACY_SYNC_TIMEOUT
+                )
+                if not self._same_refresh_session(session):
+                    return None
+                entities = response.get("rsp", {}).get("entities")
+                if not isinstance(entities, list) or any(
+                    not isinstance(item, dict) or not isinstance(item.get("id"), str)
+                    for item in entities
+                ):
+                    raise ValueError("invalid sync response")
+                if attempt > 1:
+                    self.logger.info("Legacy %s enumeration recovered", ent_type)
+                return entities
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                if not self._same_refresh_session(session):
+                    return None
+                self.logger.warning(
+                    "Legacy %s enumeration attempt %d failed (%s)%s",
+                    ent_type, attempt, type(exc).__name__,
+                    "; retries exhausted" if delay is None else "; retrying",
+                )
+                if delay is None:
+                    return None
+                await asyncio.sleep(delay)
+        return None
 
     async def async_refresh_devices(self):
-        """Get devices from terncy."""
+        """Reconcile each phase once after a valid response on the current session."""
         self.logger.debug("Fetching data...")
-
-        # room
-        lang = self.hass.config.language  # HA>=2022.12
+        session = self.api._connection
+        lang = self.hass.config.language
         default_rooms = DEFAULT_ROOMS.get(lang, DEFAULT_ROOMS.get("en"))
-        try:
-            rooms: list[RoomData] = await self._fetch_data("room")
+
+        rooms = await self._fetch_data("room", session)
+        if not self._same_refresh_session(session):
+            return
+        if rooms is not None:
             self.room_data = {
-                room["id"]: room["name"] or default_rooms.get(room["id"], "")
+                room["id"]: room.get("name") or default_rooms.get(room["id"], "")
                 for room in rooms
             }
-            self.logger.debug("ROOM %s: %s", lang, self.room_data)
-        except Exception as e:
-            self.logger.warning("fetch room error: %s", e)
 
-        # device
-        devices: list[PhysicalDeviceData] = await self._fetch_data("device")
-        # self.logger.debug("got devices %s", devices)
+        devices = await self._fetch_data("device", session)
+        if not self._same_refresh_session(session):
+            return
+        if devices is not None:
+            for device_data in devices:
+                self.setup_device(device_data, device_data.get("services") or [])
 
-        for device_data in devices:
-            svc_list = device_data.get("services", [])
-            self.setup_device(device_data, svc_list)
-
-        # device group
-        device_groups: list[DeviceGroupData] = await self._fetch_data("devicegroup")
-        # self.logger.debug("got device_groups %s", device_groups)
-
-        if self.export_device_groups:
+        device_groups = await self._fetch_data("devicegroup", session)
+        if not self._same_refresh_session(session):
+            return
+        if self.export_device_groups and device_groups is not None:
             for device_group_data in device_groups:
                 self.setup_device_group(device_group_data)
 
-        # scene
-        scenes: list[SceneData] = await self._fetch_data("scene")
-        self.logger.debug("SCENE: %s", scenes)
-
-        if self.export_scenes:
-            # 创建一个共用的设备，里面放所有的场景开关
+        scenes = await self._fetch_data("scene", session)
+        if not self._same_refresh_session(session):
+            return
+        if self.export_scenes and scenes is not None:
             device_registry = dr.async_get(self.hass)
             device_registry.async_get_or_create(
                 config_entry_id=self.config_entry.entry_id,

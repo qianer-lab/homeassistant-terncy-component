@@ -31,6 +31,8 @@ class Server:
         self.requests = []
         self.ignore_ping = False
         self.ignore_sync = False
+        self.fail_types = set()
+        self.enumerations = {}
 
     async def handler(self, req):
         ws = web.WebSocketResponse(autoping=False)
@@ -46,7 +48,11 @@ class Server:
             content = msg.json()
             self.requests.append(content)
             if content.get("intent") == "sync" and not self.ignore_sync:
-                await ws.send_json({"rspId": content["reqId"], "entities": []})
+                kind=content["type"]
+                if kind in self.fail_types:
+                    self.fail_types.remove(kind)
+                    continue
+                await ws.send_json({"rspId":content["reqId"], "entities":self.enumerations.get(kind,[])})
         return ws
 
     async def press(self):
@@ -115,7 +121,7 @@ async def main():
             async_create_background_task=lambda h,c,n:asyncio.create_task(c))
         device=NS(id="fixture-id",identifiers={("terncy",EID)})
         # No discovery initially; config fallback must start real connection.
-        with patch.object(TerncyHubManager,"instance",return_value=NS(hubs={})), patch.object(dr,"async_get",return_value=NS(async_get_device=lambda **_: device, async_get=lambda _: device)):
+        with patch.object(TerncyHubManager,"instance",return_value=NS(hubs={})), patch.object(dr,"async_get",return_value=NS(async_get_device=lambda **_: device, async_get=lambda _: device, async_get_or_create=Mock())), patch("custom_components.terncy.core.gateway.ha_add_entity") as add_entity:
             gw=TerncyGateway(hass,entry)
             assert gw._led is None
             assert gw._via_gateway_kwargs()=={"via_device": ("terncy",HUB)}
@@ -133,6 +139,20 @@ async def main():
             @callback
             def capture(event): received.append(dict(event.data))
             unsub=hass.bus.async_listen("terncy_pressed",capture)
+            # Initial room/device/group/scene query failures are on one healthy
+            # WSS, not recoveries caused by reconnect. Use realistic rspId/entities.
+            first.fail_types={"device","devicegroup","scene"}
+            first.enumerations={
+                "room":[{"id":"area-0001","name":"Fixture room"}],
+                "device":[{"id":"fixture-00","model":"TEST","services":[{"id":"fixture-01","name":"Fixture device","profile":1,"attributes":[{"attr":"on","value":1}]}]}],
+                "devicegroup":[{"id":"fixture-group","name":"Fixture group","model":"DeviceGroup","profile":1,"attributes":[{"attr":"on","value":0}]}],
+                "scene":[{"id":"scene-000001","name":"Fixture scene","on":1,"actions":[{"id":"fixture-01","attr":"on","value":1}]}],
+            }
+            second.enumerations=first.enumerations
+            entry.options["export_scenes"]=True
+            gw.export_scenes=True
+            gw.LEGACY_SYNC_TIMEOUT=.1
+            gw.LEGACY_SYNC_RETRY=(.05,.1,.2)
             gw.LEGACY_RETRY_MIN = .1
             gw.LEGACY_RETRY_MAX = .4
             gw.LEGACY_PING_INTERVAL = .2
@@ -140,6 +160,20 @@ async def main():
             gw.start()
             try:
                 await until(lambda:len(first.connections)==2 and gw.is_connected)
+                await until(lambda:gw._legacy_refresh is not None and gw._legacy_refresh.done())
+                assert gw.room_data=={"area-0001":"Fixture room"}
+                assert len(first.connections)==2
+                for kind in ("device","devicegroup","scene"):
+                    assert [r["type"] for r in first.requests].count(kind)==2
+                assert not gw._legacy_refresh.exception()
+                assert add_entity.call_count == 3 and len(gw.parsed_devices)==2 and len(gw.scenes)==1
+                created=[call.args[-1] for call in add_entity.call_args_list]
+                assert len({e.unique_id for e in created})==3
+                assert all(e.available for e in created)
+                for entity in created:
+                    await entity.async_added_to_hass()
+                assert sum(len(v) for v in gw._listeners.values())==3
+                print("PASS same healthy WSS: device/group/scene transient read failures recovered with bounded retry")
                 await first.press()
                 await until(lambda:len(received)==1)
                 assert received[0]=={"device_id":"fixture-id","source":EID,"click_times":1}
@@ -188,6 +222,8 @@ async def main():
                 await second.connections[-1].close()
                 hass.bus.async_fire(TERNCY_EVENT_SVC_UPDATE,{CONF_DEVID:HUB,CONF_IP:"127.0.0.1","port":pbad})
                 await until(lambda:len(second.connections)==5 and gw.is_connected)
+                await until(lambda:gw._legacy_refresh is not None and gw._legacy_refresh.done())
+                assert add_entity.call_count==3 and sum(len(v) for v in gw._listeners.values())==3 and all(e.available for e in created)
                 assert not untrusted.connections and len(services)==4
                 print("PASS actual native device trigger and service dispatch, pending cleanup and rejected discovery fallback")
                 variant_unsubs=[]
