@@ -240,7 +240,9 @@ class OptionsFlowHandler(OptionsFlow):
         stored = self.config_entry.options.get(BINDINGS, {})
         # Include stale stored entries for explicit removal, never new writes.
         eids = sorted(set(stored) | {
-            eid for eid in gateway.parsed_devices if gateway.button_led_supported(eid)
+            eid for eid in gateway.parsed_devices
+            if gateway.button_led_supported(eid)
+            or getattr(gateway, "button_led_readable", lambda _: False)(eid)
         })
         if not eids:
             return self.async_abort(reason="no_supported_buttons")
@@ -252,7 +254,10 @@ class OptionsFlowHandler(OptionsFlow):
         for eid in eids:
             dev = reg.async_get_device(identifiers={(DOMAIN, eid)})
             name = (dev.name_by_user or dev.name) if dev else None
-            choices.append({"value": eid, "label": f"{name} ({eid})" if name else eid})
+            label = f"{name} ({eid})" if name else eid
+            if not gateway.button_led_supported(eid):
+                label += " [Attr41 pending]"
+            choices.append({"value": eid, "label": label})
         return self.async_show_form(step_id="button", data_schema=vol.Schema({
             vol.Required("endpoint"): selector.SelectSelector({"options": choices, "mode": "dropdown"}),
         }))

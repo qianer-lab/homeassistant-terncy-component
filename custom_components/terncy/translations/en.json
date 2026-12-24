@@ -163,7 +163,7 @@
     },
     "error": {
       "invalid_mode": "Choose a valid mode.",
-      "unsupported_button": "Endpoint is not currently writable. Select Factory to remove an old binding.",
+      "unsupported_button": "No verified independent Attr41 read yet. Verify authenticated gateway and device online. For an unknown family, reload the integration while its physical indicator is on. Select Factory to remove an old binding.",
       "invalid_targets": "Select 1–32 registered non-Terncy lights or switches with stable identities, not groups.",
       "choose_action": "Enable at least one follow option.",
       "invalid_pin": "Enter 64 hexadecimal characters, optionally colon separated."

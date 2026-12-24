@@ -77,7 +77,7 @@ class LedChannel:
     def _drop(self):
         self.ws = None
         self.revisions.clear()
-        for f, _ in self.pending.values():
+        for f, _, _ in self.pending.values():
             if not f.done():
                 f.set_result(None)
         self.pending.clear()
@@ -233,15 +233,17 @@ class LedChannel:
         if topic == "message/" + usr:
             corr, kind, value = wire.result(b[off:])
             if p := self.pending.get(corr):
-                f, expected = p
+                f, expected, explicit_read = p
                 if not f.done() and kind in (10, expected):
+                    if explicit_read and kind == 42:
+                        _, _, value = wire.result(b[off:], explicit_read=True)
                     f.set_result(value if value in (0, 1) else None)
         elif topic == "event/" + self.hub:
             for eid, value in wire.reports(b[off:]):
                 if self.report(eid, value):
                     self.revisions[eid] = self.revisions.get(eid, 0) + 1
 
-    async def _rpc(self, eid, value):
+    async def _rpc(self, eid, value, *, explicit_read=False):
         ws = self.ws
         gen = self.generation
         if ws is None or ws.closed or len(self.pending) >= 32:
@@ -249,7 +251,7 @@ class LedChannel:
         corr = str(uuid.uuid4())
         self.pid = self.pid % 65535 + 1
         f = asyncio.get_running_loop().create_future()
-        self.pending[corr] = (f, 42 if value is None else 64)
+        self.pending[corr] = (f, 42 if value is None else 64, explicit_read)
         try:
             async with asyncio.timeout(LIMIT):
                 await ws.send_bytes(
@@ -264,10 +266,10 @@ class LedChannel:
         finally:
             self.pending.pop(corr, None)
 
-    async def read(self, eid):
+    async def read(self, eid, *, explicit_read=False):
         gen = self.generation
         rev = self.revisions.get(eid, 0)
-        v = await self._rpc(eid, None)
+        v = await self._rpc(eid, None, explicit_read=explicit_read)
         if (
             v not in (0, 1)
             or gen != self.generation

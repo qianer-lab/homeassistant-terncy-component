@@ -9,14 +9,15 @@ READABLE = {
     "TERNCY-WS10-D4": {"01", "02", "03", "04"},
     "TERNCY-WS04-D3": {"01", "02", "03"},
 }
-WRITABLE = {("TERNCY-WS10-D4", "10", "04")}
-
-
+# Other Terncy wall-switch families can qualify only through an explicit
+# authenticated Attr41 boolean read. Never scan arbitrary relay/plug profiles.
 def capability(model, version, profile, eid):
     m = re.fullmatch(r"[a-fA-F0-9]{16}-(\d{2})", eid)
-    if profile != 2 or not m or m[1] not in READABLE.get(model, ()):
+    if profile != 2 or not m or not isinstance(model, str):
         return False, False
-    return True, (model, str(version), m[1]) in WRITABLE
+    if model in READABLE:
+        return m[1] in READABLE[model], False
+    return bool(re.fullmatch(r"TERNCY-WS[A-Z0-9-]+", model) and 1 <= int(m[1]) <= 16), False
 
 
 class GatewayLed:
@@ -25,6 +26,9 @@ class GatewayLed:
         self._led_state = {}
         self._led_online = set()
         self._led_rechecks = {}
+        self._led_models = {}
+        self._led_probes = {}
+        self._led_probe_lock = asyncio.Lock()
         self._led_up = False
         self._led = None
         if self.config_entry.options.get("enable_mqtt_led") is True:
@@ -68,10 +72,39 @@ class GatewayLed:
         self._led_state[eid] = v
         self.update_listeners(eid, [{"attr": "terncyButtonLed", "value": v}])
 
+    def _led_probe(self, eid):
+        if not self.button_led_available(eid) or eid in self._led_probes:
+            return
+        async def probe():
+            async with self._led_probe_lock:
+                if not self.button_led_available(eid) or not self.button_led_readable(eid):
+                    return
+                generation = self._led.generation
+                identity = self._led_models.get(eid)
+                model = identity[1] if identity else None
+                # Known families have documented proto3 zero semantics; other
+                # families require an explicit scalar before writes are offered.
+                value = await self._led.read(eid, explicit_read=model not in READABLE)
+                if (type(value) is bool and generation == self._led.generation
+                    and self.button_led_available(eid) and self._led_models.get(eid) == identity):
+                    self._led_caps[eid] = (True, True)
+                    if hasattr(self, "parsed_devices"):
+                        self._ensure_led_entity(eid)
+                    self._led_state_update(eid, value)
+                    self._led_discovered()
+                else:
+                    self.logger.debug("Indicator capability pending: no verified Attr41 boolean for %s", eid)
+        task = self.async_create_task(probe())
+        self._led_probes[eid] = task
+        task.add_done_callback(lambda done: self._led_probes.pop(eid, None)
+            if self._led_probes.get(eid) is done else None)
+
     def _on_led_report(self, eid, value):
         if not self.button_led_readable(eid) or not self.button_led_available(eid):
             return False
         self._led_state_update(eid, value)
+        if type(value) is bool and not self.button_led_supported(eid):
+            self._led_probe(eid)
         if value is None and self.button_led_mode(eid) in ("independent", "follow"):
             if eid not in self._led_rechecks:
 
@@ -105,10 +138,18 @@ class GatewayLed:
             for t in list(self._led_rechecks.values()):
                 t.cancel()
             self._led_rechecks.clear()
+            for t in list(self._led_probes.values()):
+                t.cancel()
+            self._led_probes.clear()
         for eid in tuple(self._led_caps):
             self._led_state_update(eid, None)
-            if up and self.button_led_mode(eid) == "independent":
-                self.async_create_task(self.async_get_button_led(eid))
+            if not up and eid in self._led_models:
+                self._led_caps[eid] = (True, False)
+            if up:
+                if eid in self._led_models:
+                    self._led_probe(eid)
+                elif self.button_led_mode(eid) == "independent":
+                    self.async_create_task(self.async_get_button_led(eid))
         if up:
             self._led_discovered()
 

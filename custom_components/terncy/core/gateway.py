@@ -445,6 +445,7 @@ class TerncyGateway(GatewayLed):
                         )
                     self.parsed_devices.pop(eid)
                     self._led_caps.pop(eid, None)
+                    self._led_models.pop(eid, None)
                     self._led_state.pop(eid, None)
                     self._led_online.discard(eid)
 
@@ -563,11 +564,17 @@ class TerncyGateway(GatewayLed):
             caps = capability(
                 model, device_data.get("version"), svc.get("profile"), eid
             )
-            changed = caps != self._led_caps.get(eid) or eid not in self._led_online
+            previously_online = eid in self._led_online
+            identity = (did, model, str(device_data.get("version")))
+            same_model = self._led_models.get(eid) == identity
+            changed = not previously_online or not same_model or not self.button_led_readable(eid)
             if caps[0]:
-                self._led_caps[eid] = caps
+                if changed:
+                    self._led_caps[eid] = caps
+                self._led_models[eid] = identity
             else:
                 self._led_caps.pop(eid, None)
+                self._led_models.pop(eid, None)
             if caps[0] and online:
                 self._led_online.add(eid)
             else:
@@ -592,20 +599,6 @@ class TerncyGateway(GatewayLed):
                             or set(description.required_attrs).issubset(attrs)
                         )
                     ]
-                    if (
-                        self._led
-                        and caps[1]
-                        and self.button_led_mode(eid) == "independent"
-                    ):
-                        descriptions.append(
-                            TerncySwitchDescription(
-                                key="button_led",
-                                sub_key="button_led",
-                                name="Button indicator",
-                                icon="mdi:led-on",
-                                value_attr="terncyButtonLed",
-                            )
-                        )
                     if len(descriptions) > 0:
                         identifiers = {(DOMAIN, eid)}
                         device_registry.async_get_or_create(
@@ -636,10 +629,21 @@ class TerncyGateway(GatewayLed):
             # update states
             device.set_available(online)
             device.update_state(attributes)
-            if changed and caps[0] and online and self._led_up:
-                if self.button_led_mode(eid) == "independent":
-                    self.async_create_task(self.async_get_button_led(eid))
-                self._led_discovered()
+            if caps[0] and online and self._led_up and (changed or not self.button_led_supported(eid)):
+                self._led_probe(eid)
+
+    def _ensure_led_entity(self, eid):
+        device = self.parsed_devices.get(eid)
+        if device is None or self.button_led_mode(eid) != "independent":
+            return
+        if any(entity.entity_description.key == "button_led" for entity in device.entities):
+            return
+        entity = create_entity(self, eid, TerncySwitchDescription(
+            key="button_led", sub_key="button_led", name="Button indicator",
+            icon="mdi:led-on", value_attr="terncyButtonLed"), [])
+        entity._attr_device_info = DeviceInfo(identifiers={(DOMAIN, eid)})
+        device.entities.append(entity)
+        ha_add_entity(self.hass, self.config_entry, entity)
 
     async def _fetch_data(self, ent_type: str) -> list:
         response = await self.api.get_entities(ent_type, True)
