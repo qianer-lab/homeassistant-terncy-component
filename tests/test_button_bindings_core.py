@@ -49,8 +49,9 @@ class NativeCoreTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(menu["type"],FlowResultType.MENU)
             self.assertIn("button",menu["menu_options"])
             settings = await flow.async_step_settings()
-            self.assertIn("mqtt_led_cert_sha256", (await flow.async_step_settings({
-                **settings["data_schema"]({}), "mqtt_led_cert_sha256":"invalid",
+            self.assertNotIn("mqtt_led_cert_sha256", settings["data_schema"]({}))
+            self.assertIn("mqtt_led_cert_sha256", (await flow.async_step_certificate_manual({
+                "mqtt_led_cert_sha256":"invalid","confirm_trust":True,
             }))["errors"])
             select = await flow.async_step_button()
             edit = await flow.async_step_button(select["data_schema"]({"endpoint":eid}))

@@ -71,7 +71,11 @@ async def exercise(stack,ctx,pin,original,port):
         flow.hass,flow.flow_id,flow.handler=hass,"unified-flow",entry.entry_id
         settings = await flow.async_step_settings()
         entry.options = (await flow.async_step_settings(settings["data_schema"]({
-            "enable_mqtt_led":True, "mqtt_led_cert_sha256":":".join(pin[i:i+2] for i in range(0,64,2)),
+            "enable_mqtt_led":True,
+        })))["data"]
+        manual = await flow.async_step_certificate_manual()
+        entry.options = (await flow.async_step_certificate_manual(manual["data_schema"]({
+            "mqtt_led_cert_sha256":":".join(pin[i:i+2] for i in range(0,64,2)), "confirm_trust":True,
         })))["data"]
         assert entry.options["mqtt_led_cert_sha256"]==pin
 

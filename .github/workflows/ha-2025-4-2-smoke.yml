@@ -3,7 +3,7 @@ name: HA 2025.4.2 native compatibility smoke
   workflow_dispatch:
   push:
     branches:
-      - candidate/v1.0.60-stock-sdk-led-device-ui
+      - candidate/v1.0.60-stock-sdk-led-m1
 permissions:
   contents: read
 jobs:

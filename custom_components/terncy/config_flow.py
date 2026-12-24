@@ -30,6 +30,7 @@ from .const import (
     TERNCY_HUB_SVC_NAME,
 )
 from .hub_monitor import TerncyHubManager
+from .core.certificate import configured_route, inspect_public_leaf
 
 if (MAJOR_VERSION, MINOR_VERSION) >= (2025, 2):
     from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo
@@ -206,26 +207,127 @@ class OptionsFlowHandler(OptionsFlow):
             self.config_entry = config_entry
 
     async def async_step_init(self, user_input=None) -> FlowResult:
-        return self.async_show_menu(step_id="init", menu_options=["settings", "button"])
+        return self.async_show_menu(step_id="init", menu_options=["settings", "certificate", "button"])
 
     async def async_step_settings(self, user_input=None) -> FlowResult:
         options = self.config_entry.options
+        keys = (CONF_EXPORT_DEVICE_GROUPS, CONF_EXPORT_SCENES, ENABLE)
         if user_input is not None:
-            value = user_input.get("mqtt_led_cert_sha256", "").strip().replace(":", "").lower()
-            if value and (len(value) != 64 or any(c not in "0123456789abcdef" for c in value)):
-                errors = {"mqtt_led_cert_sha256": "invalid_pin"}
-            else:
-                return self.async_create_entry(title="", data={**options, **user_input, "mqtt_led_cert_sha256": value})
-        else:
-            errors = {}
+            # Updating ordinary flags never changes stored TLS trust.
+            return self.async_create_entry(title="", data={**options, **{
+                key:user_input[key] for key in keys if key in user_input
+            }})
         return self.async_show_form(
-            step_id="settings", errors=errors, data_schema=vol.Schema({
+            step_id="settings", data_schema=vol.Schema({
                 vol.Required(CONF_EXPORT_DEVICE_GROUPS, default=options.get(CONF_EXPORT_DEVICE_GROUPS, True)): bool,
                 vol.Required(CONF_EXPORT_SCENES, default=options.get(CONF_EXPORT_SCENES, False)): bool,
                 vol.Required(ENABLE, default=options.get(ENABLE, False)): bool,
-                vol.Optional("mqtt_led_cert_sha256", default=options.get("mqtt_led_cert_sha256", "")): str,
             }),
         )
+
+    async def async_step_certificate(self, user_input=None) -> FlowResult:
+        # Native HA options flow endpoint is administrator-only.
+        return self.async_show_menu(step_id="certificate",
+            menu_options=["certificate_inspect", "certificate_ca", "certificate_manual"])
+
+    def _certificate_snapshot(self):
+        return configured_route(self.config_entry.data), self.config_entry.options.get("mqtt_led_cert_sha256", "")
+
+    @staticmethod
+    def _route_description(route):
+        hub, address, port = route
+        return {"gateway":hub, "route":f"{address}:{port}"}
+
+    async def async_step_certificate_inspect(self, user_input=None) -> FlowResult:
+        errors = {}
+        try:
+            route, previous = self._certificate_snapshot()
+        except (ValueError, TypeError):
+            return self.async_abort(reason="certificate_route_invalid")
+        if user_input is not None:
+            if user_input.get("inspect_now") is not True:
+                errors["inspect_now"] = "certificate_inspect_required"
+            else:
+                # Do not carry earlier consent or a previous inspection.
+                self._certificate_review = None
+                try:
+                    leaf = await inspect_public_leaf(route)
+                except Exception as exc:
+                    _LOGGER.debug("Public certificate inspection failed (%s)", type(exc).__name__)
+                    errors["base"] = "certificate_inspect_failed"
+                else:
+                    self._certificate_review = (route, previous, leaf)
+                    return await self.async_step_certificate_confirm()
+        return self.async_show_form(step_id="certificate_inspect", errors=errors,
+            description_placeholders=self._route_description(route),
+            data_schema=vol.Schema({vol.Required("inspect_now", default=False):bool}))
+
+    async def async_step_certificate_confirm(self, user_input=None) -> FlowResult:
+        review = getattr(self, "_certificate_review", None)
+        if review is None:
+            return self.async_abort(reason="certificate_review_required")
+        route, previous, leaf = review
+        errors = {}
+        if user_input is not None:
+            if (user_input.get("verification_method") not in ("trusted_fingerprint", "physical_gateway")
+                    or user_input.get("confirm_trust") is not True):
+                errors["confirm_trust"] = "certificate_verification_required"
+            else:
+                try:
+                    if self._certificate_snapshot() != (route, previous):
+                        raise ValueError("saved route or pin changed")
+                    current = await inspect_public_leaf(route)
+                    if (current.fingerprint != leaf.fingerprint
+                            or self._certificate_snapshot() != (route, previous)):
+                        raise ValueError("review no longer matches")
+                except Exception as exc:
+                    _LOGGER.debug("Public certificate review invalidated (%s)", type(exc).__name__)
+                    self._certificate_review = None
+                    return self.async_abort(reason="certificate_review_changed")
+                self._certificate_review = None
+                return self.async_create_entry(title="", data={**self.config_entry.options,
+                    "mqtt_led_cert_sha256":leaf.fingerprint})
+        return self.async_show_form(step_id="certificate_confirm", errors=errors,
+            description_placeholders={**self._route_description(route),
+                "fingerprint":leaf.fingerprint, "subject":leaf.subject, "issuer":leaf.issuer,
+                "not_before":leaf.not_before, "not_after":leaf.not_after,
+                "dns_names":leaf.dns_names, "previous":previous or "—"},
+            data_schema=vol.Schema({
+                vol.Required("verification_method"): selector.SelectSelector({
+                    "options":["trusted_fingerprint","physical_gateway"],
+                    "translation_key":"certificate_verification", "mode":"dropdown"}),
+                vol.Required("confirm_trust",default=False):bool,
+            }))
+
+    async def async_step_certificate_ca(self, user_input=None) -> FlowResult:
+        errors = {}
+        if user_input is not None:
+            if user_input.get("confirm_ca") is True:
+                # No pin means the existing authenticated CA/hostname check;
+                # never an unverified TLS connection or fallback.
+                return self.async_create_entry(title="", data={**self.config_entry.options,
+                    "mqtt_led_cert_sha256":""})
+            errors["confirm_ca"] = "certificate_verification_required"
+        return self.async_show_form(step_id="certificate_ca", errors=errors,
+            data_schema=vol.Schema({vol.Required("confirm_ca",default=False):bool}))
+
+    async def async_step_certificate_manual(self, user_input=None) -> FlowResult:
+        errors = {}
+        if user_input is not None:
+            value = user_input.get("mqtt_led_cert_sha256", "")
+            value = value.strip().replace(":", "").lower() if isinstance(value,str) else ""
+            if len(value) != 64 or any(c not in "0123456789abcdef" for c in value):
+                errors["mqtt_led_cert_sha256"] = "invalid_pin"
+            elif user_input.get("confirm_trust") is not True:
+                errors["confirm_trust"] = "certificate_verification_required"
+            else:
+                return self.async_create_entry(title="", data={**self.config_entry.options,
+                    "mqtt_led_cert_sha256":value})
+        return self.async_show_form(step_id="certificate_manual", errors=errors,
+            data_schema=vol.Schema({
+                vol.Required("mqtt_led_cert_sha256", default=self.config_entry.options.get("mqtt_led_cert_sha256", "")):str,
+                vol.Required("confirm_trust",default=False):bool,
+            }))
 
     @property
     def _gateway(self):

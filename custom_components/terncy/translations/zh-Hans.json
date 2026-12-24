@@ -124,7 +124,8 @@
         "title": "小燕设置",
         "menu_options": {
           "settings": "网关设置",
-          "button": "面板按键与指示灯绑定"
+          "button": "面板按键与指示灯绑定",
+          "certificate": "MQTT 证书信任设置"
         }
       },
       "settings": {
@@ -133,10 +134,9 @@
           "debug": "打印调试日志 （Debug Logging)",
           "export_device_groups": "导出设备组",
           "export_scenes": "把小燕APP里的场景作为开关导出",
-          "enable_mqtt_led": "启用本地按键指示灯扩展",
-          "mqtt_led_cert_sha256": "自签 MQTT 网关的 SHA-256 证书指纹（可选）"
+          "enable_mqtt_led": "启用本地按键指示灯扩展"
         },
-        "description": "默认保留小燕原有行为。启用扩展后，再为支持的端点单独选择模式。 只有从可信渠道核对的指纹才可填入；使用受信任证书时留空。"
+        "description": "默认保留小燕原有行为。启用 LED 扩展后为各端点选择模式。当前证书信任保持不变；首次使用自签网关请打开 MQTT 证书信任设置。"
       },
       "button": {
         "title": "选择按键端点",
@@ -156,6 +156,45 @@
           "sync_led": "让指示灯反映目标状态",
           "invert_led": "反向显示指示灯"
         }
+      },
+      "certificate": {
+        "title": "MQTT 证书信任",
+        "description": "原始 WebSocket 控制不变。仅设置独立 LED MQTT 通道；已有正确指纹无需修改。",
+        "menu_options": {
+          "certificate_inspect": "引导核验证书（无需手填指纹）",
+          "certificate_ca": "使用系统受信任 CA 证书",
+          "certificate_manual": "高级：输入已核验指纹"
+        }
+      },
+      "certificate_inspect": {
+        "title": "只读取网关公开证书",
+        "description": "已配置网关 {gateway}，地址 {route}。此次只建立 TLS 连接读取公开证书，不发送用户名、令牌或任何设备命令。读到的证书尚不受信任；仅凭相同 IP、MAC 或 mDNS 不能证明身份。",
+        "data": {
+          "inspect_now": "现在读取公开证书"
+        }
+      },
+      "certificate_confirm": {
+        "title": "核验并确认独立 MQTT 证书",
+        "description": "网关：{gateway}，地址：{route}\n\n新 SHA-256：`{fingerprint}`\n\n此前保存的指纹：`{previous}`\n\n证书主题：{subject}\n\n签发者：{issuer}\n\n有效期：{not_before} 至 {not_after}\n\n证书声明的 DNS 名称：{dns_names}\n\n这些证书内容不证明网关身份。请通过以前独立可信记录核对完整指纹，或在排除其他设备/中间人的受控网络中直接确认物理网关身份。仅看到相同 IP/MAC/mDNS 不够。如果无法核实，请取消。确认后将再次读取，只有完全一致才保存；证书变化时 MQTT 仍失败关闭，不能自动信任新证书。",
+        "data": {
+          "verification_method": "独立核验依据",
+          "confirm_trust": "我已独立核验，确认信任此确切证书"
+        }
+      },
+      "certificate_ca": {
+        "title": "改用系统 CA 验证",
+        "description": "清除 MQTT pin 后仍需通过系统受信任 CA 和网关域名验证。自签证书若无法通过 CA 验证，LED 通道将保持不可用；不会回退到不验证。原始控灯不受影响。",
+        "data": {
+          "confirm_ca": "确认改用 CA 与主机名验证"
+        }
+      },
+      "certificate_manual": {
+        "title": "高级：手动设置已核验的指纹",
+        "description": "仅输入通过独立可信来源已核实的完整 SHA-256，不接受未经验证的 LAN 指纹。已有正确 pin 不需要重新设置；优先使用引导核验。",
+        "data": {
+          "mqtt_led_cert_sha256": "已核验 SHA-256 指纹",
+          "confirm_trust": "我已独立核验该指纹"
+        }
       }
     },
     "error": {
@@ -164,12 +203,18 @@
       "invalid_targets": "请选择 1–32 个有注册标识的非小燕灯光或开关，不支持分组。",
       "choose_action": "跟随模式至少启用一种功能。",
       "invalid_pin": "需要 64 个十六进制字符，可用冒号分隔。",
-      "check_native_binding": "请先核实此键无原厂指示灯反馈绑定并勾选确认；已绑定或不确定请选原厂。"
+      "check_native_binding": "请先核实此键无原厂指示灯反馈绑定并勾选确认；已绑定或不确定请选原厂。",
+      "certificate_inspect_required": "请明确选择读取证书。",
+      "certificate_inspect_failed": "读取失败、超时或证书有效期无效；检查已保存的网关地址。未改变信任设置。",
+      "certificate_verification_required": "必须独立核验并明确确认。"
     },
     "abort": {
       "enable_led_first": "先在网关设置中启用本地指示灯扩展，然后重新打开配置。",
       "gateway_not_ready": "网关尚未就绪。",
-      "no_supported_buttons": "没有发现已验证可写的按键端点。"
+      "no_supported_buttons": "没有发现已验证可写的按键端点。",
+      "certificate_route_invalid": "已配置网关身份或 IP/端口不合法，不能自动寻找其他主机。",
+      "certificate_review_required": "需先重新读取并核验公开证书。",
+      "certificate_review_changed": "证书、已配置地址或信任设置已变化（或第二次读取失败），未保存。请重新核验。"
     }
   },
   "selector": {
@@ -184,6 +229,12 @@
       "options": {
         "any": "任意一个亮",
         "all": "全部亮"
+      }
+    },
+    "certificate_verification": {
+      "options": {
+        "trusted_fingerprint": "已与独立可信历史指纹完整比对",
+        "physical_gateway": "在受控网络中直接核实了物理网关"
       }
     }
   }

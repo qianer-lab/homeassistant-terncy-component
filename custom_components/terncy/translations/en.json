@@ -149,7 +149,8 @@
         "title": "Terncy settings",
         "menu_options": {
           "settings": "Hub settings",
-          "button": "Panel button and indicator bindings"
+          "button": "Panel button and indicator bindings",
+          "certificate": "MQTT certificate trust"
         }
       },
       "settings": {
@@ -158,10 +159,9 @@
           "debug": "Debug Logging",
           "export_device_groups": "Export device groups",
           "export_scenes": "Export scenes as switches",
-          "enable_mqtt_led": "Enable local button indicator extension",
-          "mqtt_led_cert_sha256": "MQTT gateway SHA-256 certificate fingerprint (optional for self-signed TLS)"
+          "enable_mqtt_led": "Enable local button indicator extension"
         },
-        "description": "The extension is off by default. Enable it, then configure each supported endpoint separately. Only enter a fingerprint verified through a trusted channel; leave blank for a publicly trusted certificate."
+        "description": "The extension is off by default. Existing certificate trust is retained. For a self-signed gateway, use MQTT certificate trust."
       },
       "button": {
         "title": "Select a button endpoint",
@@ -181,6 +181,45 @@
           "sync_led": "Follow target states on the indicator",
           "invert_led": "Invert indicator"
         }
+      },
+      "certificate": {
+        "title": "MQTT certificate trust",
+        "description": "Only the separate LED MQTT trust is configured; no change to original WebSocket. Existing correct pins need no action.",
+        "menu_options": {
+          "certificate_inspect": "Guided certificate verification (no manual entry)",
+          "certificate_ca": "Use CA and hostname verification",
+          "certificate_manual": "Advanced: enter verified fingerprint"
+        }
+      },
+      "certificate_inspect": {
+        "title": "Inspect gateway public certificate",
+        "description": "Configured gateway {gateway} at {route}. This TLS handshake reads only the public certificate. It sends no username, token, or device command. The presented certificate is not trusted by inspection; the same IP, MAC, or mDNS is not proof.",
+        "data": {
+          "inspect_now": "Inspect public certificate now"
+        }
+      },
+      "certificate_confirm": {
+        "title": "Review and confirm MQTT certificate",
+        "description": "Gateway: {gateway}, route: {route}\n\nPresented SHA-256: `{fingerprint}`\n\nPreviously saved: `{previous}`\n\nSubject: {subject}\n\nIssuer: {issuer}\n\nValidity: {not_before} to {not_after}\n\nClaimed DNS names: {dns_names}\n\nThese certificate fields do not prove gateway identity. Compare the full fingerprint with an independently trusted prior record, or directly identify the physical gateway on a controlled network excluding other devices/interception. Same IP/MAC/mDNS is insufficient. Cancel if verification is not possible. The certificate is re-inspected on confirmation and only the exact reviewed fingerprint is saved; a later certificate change fails closed.",
+        "data": {
+          "verification_method": "Independent verification method",
+          "confirm_trust": "I independently verified and trust this exact certificate"
+        }
+      },
+      "certificate_ca": {
+        "title": "Use system CA verification",
+        "description": "Clearing the MQTT pin requires system CA and gateway hostname verification. Untrusted self-signed gateways will remain unavailable; no insecure fallback. Original control is unaffected.",
+        "data": {
+          "confirm_ca": "Confirm CA and hostname verification"
+        }
+      },
+      "certificate_manual": {
+        "title": "Advanced: set a verified fingerprint",
+        "description": "Only enter the complete SHA-256 verified by an independent trusted source. Do not adopt an unverified LAN certificate. Existing correct pins do not need changes; prefer guided verification.",
+        "data": {
+          "mqtt_led_cert_sha256": "Verified SHA-256 fingerprint",
+          "confirm_trust": "I independently verified this fingerprint"
+        }
       }
     },
     "error": {
@@ -189,12 +228,18 @@
       "invalid_targets": "Select 1–32 registered non-Terncy lights or switches with stable identities, not groups.",
       "choose_action": "Enable at least one follow option.",
       "invalid_pin": "Enter 64 hexadecimal characters, optionally colon separated.",
-      "check_native_binding": "Confirm that this indicator has no native feedback binding, or choose Factory."
+      "check_native_binding": "Confirm that this indicator has no native feedback binding, or choose Factory.",
+      "certificate_inspect_required": "Explicitly choose to inspect the certificate.",
+      "certificate_inspect_failed": "Inspection failed, timed out or certificate validity failed. Check the saved gateway route; trust was not changed.",
+      "certificate_verification_required": "Independent verification and explicit confirmation are required."
     },
     "abort": {
       "enable_led_first": "Enable the indicator extension in Hub settings, then reopen Configure.",
       "gateway_not_ready": "Hub is not ready.",
-      "no_supported_buttons": "No verified writable button endpoints found."
+      "no_supported_buttons": "No verified writable button endpoints found.",
+      "certificate_route_invalid": "The configured gateway identity/IP/port is invalid; no alternate host is searched.",
+      "certificate_review_required": "Inspect and verify the public certificate first.",
+      "certificate_review_changed": "The certificate, saved route or prior trust changed (or re-inspection failed). Nothing saved; verify again."
     }
   },
   "selector": {
@@ -209,6 +254,12 @@
       "options": {
         "any": "Any target on",
         "all": "All targets on"
+      }
+    },
+    "certificate_verification": {
+      "options": {
+        "trusted_fingerprint": "Matched an independent trusted prior fingerprint",
+        "physical_gateway": "Directly verified the physical gateway on a controlled network"
       }
     }
   }
