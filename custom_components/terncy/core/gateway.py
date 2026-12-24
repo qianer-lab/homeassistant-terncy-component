@@ -91,11 +91,19 @@ from .led_gateway import GatewayLed, capability
 class TerncyGateway(GatewayLed):
     """Represents a Terncy Gateway."""
 
+    LEGACY_PING_INTERVAL = 30
+    LEGACY_PONG_TIMEOUT = 10
+
     def __init__(self, hass: HomeAssistant, config_entry: ConfigEntry):
         self.hass = hass
         self.config_entry = config_entry
 
         self._stopped = False
+        self._legacy_task = None
+        self._legacy_refresh = None
+        self._legacy_route = None
+        self._legacy_wakeup = asyncio.Event()
+        self._legacy_disconnected = asyncio.Event()
 
         self.parsed_devices: dict[str, TerncyDevice] = {}  # key: eid
         self._listeners: dict[str, set[Callable[[list[AttrValue]], None]]] = {}
@@ -134,95 +142,122 @@ class TerncyGateway(GatewayLed):
         )
 
     def start(self):
+        """One supervisor owns the legacy connection independently of LED."""
         tern = self.api
+        if self._legacy_task is not None and not self._legacy_task.done():
+            return
         self._stopped = False
 
         @callback
-        def on_terncy_svc_add(event: Event):
-            """Terncy service found handler"""
-            dev_id = event.data[CONF_DEVID]
-            if dev_id != tern.dev_id:
+        def discovered(event: Event):
+            if self._stopped or event.data.get(CONF_DEVID) != self.unique_id:
                 return
-
-            self.logger.debug("Found terncy service: %s %s", dev_id, event.data)
-            ip = event.data[CONF_IP]
-            if ip == "":
-                self.logger.warning(
-                    "dev %s's ip address is not valid. %s", dev_id, event.data
-                )
+            ip = event.data.get(CONF_IP)
+            port = event.data.get(CONF_PORT, tern.port)
+            if not ip or not isinstance(port, int) or not 1 <= port <= 65535:
                 return
             if self._led:
-                self._led.route(dev_id, ip, event.data.get(CONF_PORT, tern.port))
-            if not tern.is_connected():
-                tern.ip = ip
-                self.logger = logging.getLogger(f"{__name__}.{ip}")
-                self.logger.debug("Start connecting %s", dev_id)
-                self._stopped = False
-                self.async_create_background_task(self.api.start(), "Start")
+                self._led.route(self.unique_id, ip, port)
+            # Preserve the old discovery identity contract. Do not change an
+            # established legacy session solely on an unverified mDNS update.
+            self._legacy_route = (ip, port)
+            if not self.is_connected:
+                self._legacy_wakeup.set()
 
         @callback
-        def on_terncy_svc_remove(event: Event):
-            """Terncy service stop handler"""
-            dev_id = event.data[CONF_DEVID]
-            if dev_id != tern.dev_id:
-                return
+        def removed(event: Event):
+            # mDNS disappearance is not proof the JSON socket has failed.
+            # Retain the last working route and keep the supervisor alive.
+            if event.data.get(CONF_DEVID) == self.unique_id:
+                self.logger.debug("mDNS record removed; retaining connection")
 
-            self.logger.debug("on_terncy_svc_remove %s", event.data[CONF_DEVID])
-            self.async_create_task(self.stop())
-
-        @callback
-        def on_terncy_svc_update(event: Event):
-            if self._led and event.data.get(CONF_DEVID) == self.unique_id:
-                self._led.route(
-                    self.unique_id,
-                    event.data.get(CONF_IP),
-                    event.data.get(CONF_PORT, tern.port),
-                )
-
-        self.config_entry.async_on_unload(
-            self.hass.bus.async_listen(TERNCY_EVENT_SVC_ADD, on_terncy_svc_add)
-        )
-        self.config_entry.async_on_unload(
-            self.hass.bus.async_listen(TERNCY_EVENT_SVC_REMOVE, on_terncy_svc_remove)
-        )
-        if self._led:
+        for event_type, listener in (
+            (TERNCY_EVENT_SVC_ADD, discovered),
+            (TERNCY_EVENT_SVC_UPDATE, discovered),
+            (TERNCY_EVENT_SVC_REMOVE, removed),
+        ):
             self.config_entry.async_on_unload(
-                self.hass.bus.async_listen(
-                    TERNCY_EVENT_SVC_UPDATE, on_terncy_svc_update
-                )
+                self.hass.bus.async_listen(event_type, listener)
             )
-
-        hub_manager = TerncyHubManager.instance(self.hass)
-        if (txt_records := hub_manager.hubs.get(tern.dev_id)) and not self.is_connected:
-            tern.ip = txt_records[CONF_IP]
-            if self._led:
-                self._led.route(
-                    self.unique_id, tern.ip, txt_records.get(CONF_PORT, tern.port)
-                )
-            self.logger.debug("Start connection to %s", tern.dev_id)
-            self.async_create_background_task(self.api.start(), "Start")
-
+        records = TerncyHubManager.instance(self.hass).hubs.get(self.unique_id)
+        if records and records.get(CONF_IP):
+            self._legacy_route = (
+                records[CONF_IP], records.get(CONF_PORT, tern.port)
+            )
         tern.register_event_handler(self.terncy_event_handler)
+        self._legacy_task = self.async_create_background_task(
+            self._legacy_supervisor(), "Legacy JSON supervisor"
+        )
+
+    def _legacy_unavailable(self):
+        self._led_online.clear()
+        for device in self.parsed_devices.values():
+            device.set_available(False)
+        if self._legacy_refresh is not None:
+            self._legacy_refresh.cancel()
+            self._legacy_refresh = None
+
+    async def _legacy_supervisor(self):
+        """Retry on all session endings; never replay actions or run two sockets."""
+        delay = 2
+        while not self._stopped:
+            tern = self.api
+            if self._legacy_route is not None:
+                tern.ip, tern.port = self._legacy_route
+            if self._led and self._led.endpoint is None and tern.ip:
+                self._led.route(self.unique_id, tern.ip, tern.port)
+            self._legacy_wakeup.clear()
+            if tern.ip:
+                # start() stays in the socket receive loop until disconnected.
+                self._legacy_disconnected.clear()
+                session = asyncio.create_task(tern.start())
+                disconnected = asyncio.create_task(self._legacy_disconnected.wait())
+                try:
+                    while not session.done():
+                        done, _ = await asyncio.wait(
+                            {session, disconnected}, timeout=self.LEGACY_PING_INTERVAL,
+                            return_when=asyncio.FIRST_COMPLETED,
+                        )
+                        if done:
+                            break
+                        ws = tern._connection
+                        if ws is not None:
+                            delay = 2
+                            # A half-open TCP connection may never emit a close
+                            # event. Verify protocol liveness without device writes.
+                            async with asyncio.timeout(self.LEGACY_PONG_TIMEOUT):
+                                await (await ws.ping())
+                    if session.done():
+                        await session
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    # Do not log exception strings that could include the URL/token.
+                    self.logger.warning("Legacy JSON session failed (%s)", type(exc).__name__)
+                finally:
+                    disconnected.cancel()
+                    session.cancel()
+                    await asyncio.gather(session, disconnected, return_exceptions=True)
+                    await tern.stop()
+                    self._legacy_unavailable()
+            if self._stopped:
+                break
+            try:
+                await asyncio.wait_for(self._legacy_wakeup.wait(), timeout=delay)
+            except TimeoutError:
+                pass
+            delay = min(30, delay * 2)
 
     async def stop(self):
         self._stopped = True
+        if self._legacy_task is not None:
+            self._legacy_task.cancel()
+            await asyncio.gather(self._legacy_task, return_exceptions=True)
+            self._legacy_task = None
+        self._legacy_unavailable()
         if self._led:
             await self._led.stop()
         await self.api.stop()
-
-    async def reconnect(self):
-        """Terncy service retry connection handler"""
-        if self._stopped:
-            self.logger.debug("service stopped, don't retry")
-            return
-
-        await asyncio.sleep(2)
-        if self.is_connected:
-            self.logger.warning("service is still connected while retry")
-            return
-
-        self.logger.warning("Start reconnecting...")
-        await self.api.start()
 
     @property
     def unique_id(self):
@@ -307,15 +342,14 @@ class TerncyGateway(GatewayLed):
             self.logger.info("Connected: %s", self.unique_id)
             if self._led and self._led.endpoint is None:
                 self._led.route(self.unique_id, self.api.ip, self.api.port)
-            self.async_create_task(self.async_refresh_devices())
+            if self._legacy_refresh is not None:
+                self._legacy_refresh.cancel()
+            self._legacy_refresh = self.async_create_task(self.async_refresh_devices())
 
         elif isinstance(event, Disconnected):
             self.logger.warning("Disconnected: %s", self.unique_id)
-            self._led_online.clear()
-            for device in self.parsed_devices.values():
-                device.set_available(False)
-            if not self._stopped:
-                self.async_create_background_task(self.reconnect(), "Reconnect")
+            self._legacy_disconnected.set()
+            self._legacy_unavailable()
 
         else:
             self.logger.warning("Unknown Event: %s", event)
