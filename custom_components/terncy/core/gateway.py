@@ -186,6 +186,10 @@ class TerncyGateway(GatewayLed):
             return
 
         await asyncio.sleep(2)
+        # The original SDK 0.4.2 emits Disconnected on clean close; an
+        # explicit stop/unload may occur while the delayed retry is sleeping.
+        if self._stopped:
+            return
         if self.is_connected:
             self.logger.warning("service is still connected while retry")
             return
