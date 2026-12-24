@@ -134,7 +134,7 @@ def request(corr, user, hub, eid, value, pid):
     return packet(0x32, string("message/" + hub) + struct.pack(">H", pid) + body)
 
 
-def result(body):
+def result(body, *, explicit_read=False):
     corr = kind = scalar = None
     for n, t, v in fields(body):
         if n == 2:
@@ -151,9 +151,12 @@ def result(body):
                     if wt != 0 or f in values:
                         raise ValueError("invalid scalar")
                     values[f] = x
+                elif n == 42:
+                    raise ValueError("unexpected read response field")
             # #42 is a typed read response with proto3 scalar default zero.
+            # New unknown device families must prove an explicit boolean.
             if n != 10 and values.get(1, 0) == 0:
-                scalar = values.get(2, 0) if n == 42 else 0
+                scalar = (values.get(2) if explicit_read else values.get(2, 0)) if n == 42 else 0
     return corr, kind, scalar
 
 

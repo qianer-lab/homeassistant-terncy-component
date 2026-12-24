@@ -1,7 +1,7 @@
 # homeassistant-terncy-component
 terncy custom component for Home Assistant
 
-**Fork development branch (based on v1.0.60):** The LED extension is tested with HA Core 2025.4.2. Use the [in-place upgrade and rollback procedure](docs/qa/upgrade-rollback-v1.0.60.zh.md) for the existing installation, and the [LED settings and validation guide](docs/qa/ha-2025.4.2-led.zh.md). The original installation links below point to upstream, not this LED development branch. This branch is not a HACS catalogue release; its changes should not be reported to upstream as upstream defects. Preserve the [original MIT license](LICENSE) (Copyright 2021 rxwen).
+**Fork development branch (aligned with official v1.0.62):** The LED extension is tested with HA Core 2025.4.2. Use the [in-place upgrade and rollback procedure](docs/qa/upgrade-rollback-v1.0.60.zh.md) for the existing installation, and the [LED settings and validation guide](docs/qa/ha-2025.4.2-led.zh.md). The original installation links below point to upstream, not this LED development branch. This branch is not a HACS catalogue release; its changes should not be reported to upstream as upstream defects. Preserve the [original MIT license](LICENSE) (Copyright 2021 rxwen).
 
 [查看中文帮助](README.zh-cn.md)
 

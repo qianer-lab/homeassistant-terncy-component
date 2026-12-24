@@ -2,7 +2,7 @@
 
 Based on official Terncy 1.0.60. The companion options/binding change is required to enable this feature; default operation and relay entity IDs are unchanged. No separate MQTT broker or duplicate credentials.
 
-- Write gate: **TERNCY-WS10-D4, firmware 10, profile 2, endpoint 04**. Other model/firmware/profile combinations do not inherit this permission. WS04-D3 has only read evidence. Eligible endpoints of these two models can be queried, but a successful response is not proof of LED illumination or relay isolation.
+- Write gate: wall-switch profile 2 plus actual independently addressed Attr41 successful read on the current authenticated MQTT session, and explicit independent/follow opt-in. WS10-D4 keys 01–04 and WS04-D3 keys 01–03 accept typed correlated #42 success with proto3 scalar zero default. Other TERNCY-WS model families require explicit boolean scalar; unknown/unsupported endpoints remain pending, never tested by automatic writes. All seven known-family endpoints were independently exercised in simulated TLS MQTT, not physical hardware. A successful response is not proof of LED illumination or relay isolation.
 - A new `<eid>_button_led` switch is created for independent mode only. The device-owned ID and user-selected per-endpoint mode must match. Follow mode uses a separate, gateway-scoped event; factory mode does not write.
 - Authenticated gateway-issued result #64 must succeed and a distinct #41/#42 read must match before a write returns success. This is an independent *gateway property* read, not measurement at the switch. No ACK, event, or MQTT PUBACK alone is enough.
 - An attr-41 push without a value is unknown, never implicitly off. Recheck the property; do not change a relay, guess the value, or replay an unconfirmed write.
