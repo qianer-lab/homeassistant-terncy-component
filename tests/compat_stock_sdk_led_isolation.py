@@ -14,6 +14,7 @@ from aiohttp import web, WSMsgType
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
 from terncy import Terncy
+from custom_components.terncy import event as _event, switch as _switch
 from custom_components.terncy.core.gateway import TerncyGateway
 from custom_components.terncy.hub_monitor import TerncyHubManager
 from custom_components.terncy.device_trigger import async_attach_trigger
