@@ -100,12 +100,69 @@
   "options": {
     "step": {
       "init": {
+        "title": "小燕设置",
+        "menu_options": {
+          "settings": "网关设置",
+          "button": "面板按键与指示灯绑定"
+        }
+      },
+      "settings": {
         "title": "选项",
         "data": {
           "debug": "打印调试日志 （Debug Logging)",
           "export_device_groups": "导出设备组",
-          "export_scenes": "把小燕APP里的场景作为开关导出"
+          "export_scenes": "把小燕APP里的场景作为开关导出",
+          "enable_mqtt_led": "启用本地按键指示灯扩展",
+          "mqtt_led_cert_sha256": "自签 MQTT 网关的 SHA-256 证书指纹（可选）"
+        },
+        "description": "默认保留小燕原有行为。启用扩展后，再为支持的端点单独选择模式。 只有从可信渠道核对的指纹才可填入；使用受信任证书时留空。"
+      },
+      "button": {
+        "title": "选择按键端点",
+        "data": {
+          "endpoint": "按键端点"
         }
+      },
+      "binding": {
+        "title": "绑定 {endpoint}",
+        "description": "默认使用原厂模式：HA 不写指示灯，也不控制目标。HA 无法判断或移除小燕 App 中已有的指示灯反馈绑定。已绑定或拿不准的按键请保持原厂模式，不必解绑。仅无原厂绑定的指示灯可选独立或跟随。目标应为可安全开关的第三方灯或开关，避免间接控制自身继电器或重复单击自动化。",
+        "data": {
+          "mode": "模式",
+          "no_native_led_binding_confirmed": "我已在小燕 App 核实：此按键的指示灯没有绑定设备、灯组或场景反馈。",
+          "targets": "目标灯光或开关（最多 32 个）",
+          "aggregate": "多目标亮灯判断",
+          "single_press": "允许单击控制目标",
+          "sync_led": "让指示灯反映目标状态",
+          "invert_led": "反向显示指示灯"
+        }
+      }
+    },
+    "error": {
+      "invalid_mode": "请选择有效模式。",
+      "unsupported_button": "此端点尚未通过独立 Attr41 读取，不能写入。确认网关已认证且设备在线；对未知型号可在实体物理指示灯亮时重新加载此集成，再查看能力。可选原厂模式删除旧绑定。",
+      "invalid_targets": "请选择 1–32 个有注册标识的非小燕灯光或开关，不支持分组。",
+      "choose_action": "跟随模式至少启用一种功能。",
+      "invalid_pin": "需要 64 个十六进制字符，可用冒号分隔。",
+      "check_native_binding": "请先核实此键无原厂指示灯反馈绑定并勾选确认；已绑定或不确定请选原厂。"
+    },
+    "abort": {
+      "enable_led_first": "先在网关设置中启用本地指示灯扩展，然后重新打开配置。",
+      "gateway_not_ready": "网关尚未就绪。",
+      "no_supported_buttons": "没有发现已验证可写的按键端点。"
+    }
+  },
+  "selector": {
+    "led_mode": {
+      "options": {
+        "factory": "原厂（不接管）",
+        "independent": "独立（手动）",
+        "follow": "跟随 HA 目标"
+      }
+    },
+    "led_aggregate": {
+      "options": {
+        "any": "任意一个亮",
+        "all": "全部亮"
       }
     }
   }

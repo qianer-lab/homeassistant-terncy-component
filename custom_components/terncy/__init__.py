@@ -8,6 +8,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.device_registry import CONNECTION_NETWORK_MAC, DeviceEntry
 
+from .binding import BINDINGS, ENABLE, ButtonBindings
 from .const import (
     CONF_EXPORT_DEVICE_GROUPS,
     CONF_EXPORT_SCENES,
@@ -65,6 +66,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
     gateway.start()
+    gateway.button_bindings = None
+    def start_bindings():
+        gateway.button_bindings = ButtonBindings(hass, gateway, entry)
+        gateway.button_bindings.start()
+    gateway._led_safe(start_bindings)
 
     return True
 
@@ -79,6 +85,11 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     gateway.logger.info("Unload.")
     if unload_ok := await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
+        try:
+            if gateway.button_bindings is not None:
+                await gateway.button_bindings.stop()
+        except Exception as exc:
+            gateway.logger.warning("LED binding cleanup ignored failure (%s)", type(exc).__name__)
         await gateway.stop()
         hass.data[DOMAIN].pop(entry.entry_id)
 
@@ -101,5 +112,8 @@ async def entry_update_listener(hass: HomeAssistant, entry: ConfigEntry):
         entry.options.get(CONF_EXPORT_DEVICE_GROUPS, True)
         != gateway.export_device_groups
         or entry.options.get(CONF_EXPORT_SCENES, False) != gateway.export_scenes
+        or (entry.options.get(ENABLE) is True) != getattr(gateway.button_bindings, "enabled", False)
+        or entry.options.get(BINDINGS, {}) != getattr(gateway.button_bindings, "config", {})
+        or entry.options.get("mqtt_led_cert_sha256", "") != getattr(gateway.button_bindings, "cert_pin", "")
     ):
         await hass.config_entries.async_reload(entry.entry_id)

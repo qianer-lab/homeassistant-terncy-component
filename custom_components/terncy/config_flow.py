@@ -17,6 +17,9 @@ from homeassistant.const import (
 )
 from homeassistant.core import callback
 from homeassistant.data_entry_flow import FlowResult
+from homeassistant.helpers import device_registry as dr, entity_registry as er, selector
+
+from .binding import BINDINGS, ENABLE, FOLLOW, MODES, UNBOUND_CONFIRMED, allowed_target, resolved_targets
 
 from .const import (
     CONF_EXPORT_DEVICE_GROUPS,
@@ -202,27 +205,123 @@ class OptionsFlowHandler(OptionsFlow):
         if (MAJOR_VERSION, MINOR_VERSION) < (2024, 12):
             self.config_entry = config_entry
 
-    async def async_step_init(
-        self, user_input: dict[str, Any] | None = None
-    ) -> FlowResult:
-        """Manage the options."""
-        _LOGGER.debug("Options step init: %s", user_input)
+    async def async_step_init(self, user_input=None) -> FlowResult:
+        return self.async_show_menu(step_id="init", menu_options=["settings", "button"])
+
+    async def async_step_settings(self, user_input=None) -> FlowResult:
+        options = self.config_entry.options
         if user_input is not None:
-            return self.async_create_entry(title="", data=user_input)
-
-        export_device_groups = self.config_entry.options.get(
-            CONF_EXPORT_DEVICE_GROUPS, True
-        )
-        export_scenes = self.config_entry.options.get(CONF_EXPORT_SCENES, False)
-
+            value = user_input.get("mqtt_led_cert_sha256", "").strip().replace(":", "").lower()
+            if value and (len(value) != 64 or any(c not in "0123456789abcdef" for c in value)):
+                errors = {"mqtt_led_cert_sha256": "invalid_pin"}
+            else:
+                return self.async_create_entry(title="", data={**options, **user_input, "mqtt_led_cert_sha256": value})
+        else:
+            errors = {}
         return self.async_show_form(
-            step_id="init",
-            data_schema=vol.Schema(
-                {
-                    vol.Required(
-                        CONF_EXPORT_DEVICE_GROUPS, default=export_device_groups
-                    ): bool,
-                    vol.Required(CONF_EXPORT_SCENES, default=export_scenes): bool,
-                }
-            ),
+            step_id="settings", errors=errors, data_schema=vol.Schema({
+                vol.Required(CONF_EXPORT_DEVICE_GROUPS, default=options.get(CONF_EXPORT_DEVICE_GROUPS, True)): bool,
+                vol.Required(CONF_EXPORT_SCENES, default=options.get(CONF_EXPORT_SCENES, False)): bool,
+                vol.Required(ENABLE, default=options.get(ENABLE, False)): bool,
+                vol.Optional("mqtt_led_cert_sha256", default=options.get("mqtt_led_cert_sha256", "")): str,
+            }),
+        )
+
+    @property
+    def _gateway(self):
+        return self.hass.data.get(DOMAIN, {}).get(self.config_entry.entry_id)
+
+    async def async_step_button(self, user_input=None) -> FlowResult:
+        gateway = self._gateway
+        if self.config_entry.options.get(ENABLE) is not True:
+            return self.async_abort(reason="enable_led_first")
+        if gateway is None:
+            return self.async_abort(reason="gateway_not_ready")
+        stored = self.config_entry.options.get(BINDINGS, {})
+        # Include stale stored entries for explicit removal, never new writes.
+        eids = sorted(set(stored) | {
+            eid for eid in gateway.parsed_devices
+            if gateway.button_led_supported(eid)
+            or getattr(gateway, "button_led_readable", lambda _: False)(eid)
+        })
+        if not eids:
+            return self.async_abort(reason="no_supported_buttons")
+        if user_input is not None and user_input.get("endpoint") in eids:
+            self._endpoint = user_input["endpoint"]
+            return await self.async_step_binding()
+        reg = dr.async_get(self.hass)
+        choices = []
+        for eid in eids:
+            dev = reg.async_get_device(identifiers={(DOMAIN, eid)})
+            name = (dev.name_by_user or dev.name) if dev else None
+            label = f"{name} ({eid})" if name else eid
+            if not gateway.button_led_supported(eid):
+                label += " [Attr41 pending]"
+            choices.append({"value": eid, "label": label})
+        return self.async_show_form(step_id="button", data_schema=vol.Schema({
+            vol.Required("endpoint"): selector.SelectSelector({"options": choices, "mode": "dropdown"}),
+        }))
+
+    async def async_step_binding(self, user_input=None) -> FlowResult:
+        opts = self.config_entry.options
+        bindings = dict(opts.get(BINDINGS, {}))
+        eid = self._endpoint
+        prev = bindings.get(eid, {})
+        errors = {}
+        if user_input is not None:
+            mode = user_input.get("mode")
+            targets = user_input.get("targets", [])
+            gw = self._gateway
+            if mode not in MODES:
+                errors["mode"] = "invalid_mode"
+            elif mode != "factory" and (gw is None or not gw.button_led_supported(eid)):
+                errors["base"] = "unsupported_button"
+            elif mode != "factory" and user_input.get(UNBOUND_CONFIRMED) is not True:
+                errors[UNBOUND_CONFIRMED] = "check_native_binding"
+            elif mode == FOLLOW and (
+                not isinstance(targets, list) or not 1 <= len(targets) <= 32
+                or not all(allowed_target(self.hass, t) for t in targets)
+            ):
+                errors["targets"] = "invalid_targets"
+            elif mode == FOLLOW and not (user_input.get("single_press") or user_input.get("sync_led")):
+                errors["base"] = "choose_action"
+            else:
+                if mode == "factory":
+                    bindings.pop(eid, None)
+                elif mode == "independent":
+                    bindings[eid] = {"mode": mode, "gateway_id": gw.unique_id, UNBOUND_CONFIRMED: True}
+                else:
+                    bindings[eid] = {
+                        "mode": mode, "gateway_id": gw.unique_id, UNBOUND_CONFIRMED: True,
+                        "targets": list(dict.fromkeys(targets)),
+                        "target_registry_ids": {t: er.async_get(self.hass).async_get(t).id for t in targets},
+                        "aggregate": user_input.get("aggregate", "any"),
+                        "single_press": user_input.get("single_press") is True,
+                        "sync_led": user_input.get("sync_led") is True,
+                        "invert_led": user_input.get("invert_led") is True,
+                    }
+                return self.async_create_entry(title="", data={**opts, BINDINGS: bindings})
+        values = user_input if user_input is not None else {**prev, "targets": resolved_targets(self.hass, prev) or []}
+        excluded = [
+            state.entity_id for domain in ("light", "switch") for state in self.hass.states.async_all(domain)
+            if not allowed_target(self.hass, state.entity_id)
+        ]
+        return self.async_show_form(
+            step_id="binding", description_placeholders={"endpoint": eid}, errors=errors,
+            data_schema=vol.Schema({
+                vol.Required("mode", default=values.get("mode", "factory")): selector.SelectSelector(
+                    {"options": list(MODES), "translation_key": "led_mode", "mode": "dropdown"}
+                ),
+                # Do not pre-check the user's statement when editing a saved endpoint.
+                vol.Optional(UNBOUND_CONFIRMED, default=(user_input or {}).get(UNBOUND_CONFIRMED) is True): bool,
+                vol.Optional("targets", default=values.get("targets", [])): selector.EntitySelector({
+                    "domain": ["light", "switch"], "multiple": True, "exclude_entities": excluded,
+                }),
+                vol.Required("aggregate", default=values.get("aggregate", "any")): selector.SelectSelector(
+                    {"options": ["any", "all"], "translation_key": "led_aggregate", "mode": "dropdown"}
+                ),
+                vol.Required("single_press", default=values.get("single_press", False)): bool,
+                vol.Required("sync_led", default=values.get("sync_led", False)): bool,
+                vol.Required("invert_led", default=values.get("invert_led", False)): bool,
+            }),
         )

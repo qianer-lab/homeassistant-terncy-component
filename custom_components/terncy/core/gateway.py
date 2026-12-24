@@ -55,6 +55,7 @@ from ..const import (
 from ..hass.add_entities import create_entity, ha_add_entity
 from ..hass.entity import TerncyEntity
 from ..hass.entity_descriptions import TerncyEntityDescription, TerncySwitchDescription
+from .led_gateway import GatewayLed, capability, TerncySwitchDescription
 from ..hub_monitor import TerncyHubManager
 from ..profiles import PROFILES
 from ..types import (
@@ -84,7 +85,7 @@ SetupHandler = Callable[
 ]
 
 
-class TerncyGateway:
+class TerncyGateway(GatewayLed):
     """Represents a Terncy Gateway."""
 
     def __init__(self, hass: HomeAssistant, config_entry: ConfigEntry):
@@ -110,6 +111,7 @@ class TerncyGateway:
             config_entry.data[CONF_TOKEN],
         )
         self.logger = logging.getLogger(f"{__name__}.{ip}")
+        self._led_init()
 
         # region 配置项
         self.export_device_groups = config_entry.options.get(
@@ -173,6 +175,7 @@ class TerncyGateway:
     async def stop(self):
         self._stopped = True
         await self.api.stop()
+        await self._led_stop_safe()
 
     async def reconnect(self):
         """Terncy service retry connection handler"""
@@ -270,11 +273,13 @@ class TerncyGateway:
         elif isinstance(event, Connected):
             self.logger.info("Connected: %s", self.unique_id)
             self.async_create_task(self.async_refresh_devices())
+            self._led_safe(self._led_connected)
 
         elif isinstance(event, Disconnected):
             self.logger.warning("Disconnected: %s", self.unique_id)
             for device in self.parsed_devices.values():
                 device.set_available(False)
+            self._led_safe(self._led_disconnected)
             if not self._stopped:
                 self.async_create_background_task(self.reconnect(), "Reconnect")
 
@@ -314,6 +319,8 @@ class TerncyGateway:
                         EVENT_DATA_CLICK_TIMES: times,
                     },
                 )
+                if times == 1:
+                    self._led_safe(self._led_pressed, eid, device_entry.id)
 
     def _on_key_long_pressed(self, msg_data: SimpleMsgData):
         self.logger.debug("EVENT: keyLongPressed: %s", msg_data)
@@ -393,6 +400,7 @@ class TerncyGateway:
                             device_entry.name,
                         )
                     self.parsed_devices.pop(eid)
+                    self._led_safe(self._led_forget, eid)
 
     def _on_entity_updated(self, msg_data: EntityUpdatedMsgData):
         self.logger.debug("EVENT: entityUpdated: %s", msg_data)
@@ -427,6 +435,7 @@ class TerncyGateway:
             for device in self.parsed_devices.values():
                 if did == device.did:
                     device.set_available(False)
+                    self._led_safe(self._led_offline, device.eid)
 
     # endregion
 
@@ -555,6 +564,20 @@ class TerncyGateway:
             # update states
             device.set_available(online)
             device.update_state(attributes)
+            self._led_safe(self._led_device_seen, model, device_data, svc, online)
+
+    def _ensure_led_entity(self, eid):
+        device = self.parsed_devices.get(eid)
+        if device is None or self.button_led_mode(eid) != "independent":
+            return
+        if eid in self._led_entities:
+            return
+        entity = create_entity(self, eid, TerncySwitchDescription(
+            key="button_led", sub_key="button_led", name="Button indicator",
+            icon="mdi:led-on", value_attr="terncyButtonLed"), [])
+        entity._attr_device_info = DeviceInfo(identifiers={(DOMAIN, eid)})
+        self._led_entities[eid] = entity
+        self._led_safe(ha_add_entity, self.hass, self.config_entry, entity)
 
     async def _fetch_data(self, ent_type: str) -> list:
         response = await self.api.get_entities(ent_type, True)

@@ -1,0 +1,38 @@
+name: HA 2025.4.2 native compatibility smoke
+'on':
+  workflow_dispatch:
+  push:
+    branches:
+      - candidate/v1.0.60-stock-sdk-led
+permissions:
+  contents: read
+jobs:
+  core-2025-4-2:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13.5"
+      - name: Install tested direct dependencies in disposable runner
+        run: python -m pip install 'homeassistant==2025.4.2' 'terncy==0.4.1' 'websockets==15.0.1' 'zeroconf==0.146.0'
+      - name: Exercise actual HA selectors, integration options, state and services
+        run: python tests/compat_ha_2025_4.py
+      - name: Run binding, MQTT transport and backup regressions
+        run: python -m unittest discover -s tests -p 'test*.py' -v
+      - name: Verify integration with real Core and a response-only simulated gateway
+        run: python tests/compat_terncy_full_stack.py
+      - name: Verify original SDK and ordinary controls under MQTT failure
+        run: python tests/compat_stock_sdk_led_isolation.py
+      - name: Fetch untouched upstream to test downgrade behavior
+        uses: actions/checkout@v4
+        with:
+          repository: rxwen/homeassistant-terncy-component
+          ref: a22a45de4e97f077892593ec573712b51042a749
+          path: qa-upstream
+          persist-credentials: false
+      - name: Verify how the old OptionsFlow treats new flags
+        run: |
+          python -m pip install 'terncy==0.4.1'
+          python tests/compat_rollback_v1060.py qa-upstream

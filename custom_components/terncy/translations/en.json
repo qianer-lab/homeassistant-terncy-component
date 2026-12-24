@@ -15,11 +15,11 @@
         }
       },
       "confirm": {
-        "description": "You are about to add the `{name}` to Home Assistant.\n\n**To complete the process, you may have to approve access request in Terncy App after you submit access request.**\n\n",
+        "description": "You are about to add the `{name}` to Home Assistant.\n\n**To complete the process, you may have to approve access request in Terncy App after you submit access request.**",
         "title": "Confirm adding Terncy Home Center"
       },
       "begin_pairing": {
-        "description": "You are adding the `{name}` to Home Assistant.\n\n**To complete the process, please approve the access request in Terncy App. Then submit again.**\n\n",
+        "description": "You are adding the `{name}` to Home Assistant.\n\n**To complete the process, please approve the access request in Terncy App. Then submit again.**",
         "title": "Adding Terncy Home Center"
       }
     }
@@ -125,12 +125,69 @@
   "options": {
     "step": {
       "init": {
+        "title": "Terncy settings",
+        "menu_options": {
+          "settings": "Hub settings",
+          "button": "Panel button and indicator bindings"
+        }
+      },
+      "settings": {
         "title": "Settings",
         "data": {
           "debug": "Debug Logging",
           "export_device_groups": "Export device groups",
-          "export_scenes": "Export scenes as switches"
+          "export_scenes": "Export scenes as switches",
+          "enable_mqtt_led": "Enable local button indicator extension",
+          "mqtt_led_cert_sha256": "MQTT gateway SHA-256 certificate fingerprint (optional for self-signed TLS)"
+        },
+        "description": "The extension is off by default. Enable it, then configure each supported endpoint separately. Only enter a fingerprint verified through a trusted channel; leave blank for a publicly trusted certificate."
+      },
+      "button": {
+        "title": "Select a button endpoint",
+        "data": {
+          "endpoint": "Button endpoint"
         }
+      },
+      "binding": {
+        "title": "Binding for {endpoint}",
+        "description": "Factory is the default: HA neither writes the indicator nor controls targets. HA cannot detect or remove the Terncy app’s LED feedback bindings. If this indicator is bound in the app, or you are unsure, leave it in Factory. Only use Independent or Follow for an unbound indicator. Use safe third-party lights or switches; avoid relay aliases and duplicate click automations.",
+        "data": {
+          "mode": "Mode",
+          "no_native_led_binding_confirmed": "I checked this button in the Terncy app: its indicator has no device, group, or scene feedback binding.",
+          "targets": "Target lights or switches (up to 32)",
+          "aggregate": "Group state rule",
+          "single_press": "Allow a single press to control targets",
+          "sync_led": "Follow target states on the indicator",
+          "invert_led": "Invert indicator"
+        }
+      }
+    },
+    "error": {
+      "invalid_mode": "Choose a valid mode.",
+      "unsupported_button": "No verified independent Attr41 read yet. Verify authenticated gateway and device online. For an unknown family, reload the integration while its physical indicator is on. Select Factory to remove an old binding.",
+      "invalid_targets": "Select 1–32 registered non-Terncy lights or switches with stable identities, not groups.",
+      "choose_action": "Enable at least one follow option.",
+      "invalid_pin": "Enter 64 hexadecimal characters, optionally colon separated.",
+      "check_native_binding": "Confirm that this indicator has no native feedback binding, or choose Factory."
+    },
+    "abort": {
+      "enable_led_first": "Enable the indicator extension in Hub settings, then reopen Configure.",
+      "gateway_not_ready": "Hub is not ready.",
+      "no_supported_buttons": "No verified writable button endpoints found."
+    }
+  },
+  "selector": {
+    "led_mode": {
+      "options": {
+        "factory": "Factory (unmanaged)",
+        "independent": "Independent (manual)",
+        "follow": "Follow HA targets"
+      }
+    },
+    "led_aggregate": {
+      "options": {
+        "any": "Any target on",
+        "all": "All targets on"
       }
     }
   }
