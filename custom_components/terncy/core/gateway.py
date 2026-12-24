@@ -444,6 +444,8 @@ class TerncyGateway(GatewayLed):
                             device_entry.name,
                         )
                     self.parsed_devices.pop(eid)
+                    if self.button_led_readable(eid):
+                        self._led_revoke(eid)
                     self._led_caps.pop(eid, None)
                     self._led_models.pop(eid, None)
                     self._led_state.pop(eid, None)
@@ -482,6 +484,8 @@ class TerncyGateway(GatewayLed):
             for device in self.parsed_devices.values():
                 if did == device.did:
                     self._led_online.discard(device.eid)
+                    if self.button_led_readable(device.eid):
+                        self._led_revoke(device.eid)
                     device.set_available(False)
 
     # endregion
@@ -568,6 +572,8 @@ class TerncyGateway(GatewayLed):
             identity = (did, model, str(device_data.get("version")))
             same_model = self._led_models.get(eid) == identity
             changed = not previously_online or not same_model or not self.button_led_readable(eid)
+            if self.button_led_readable(eid) and (changed or not online or not caps[0]):
+                self._led_revoke(eid)
             if caps[0]:
                 if changed:
                     self._led_caps[eid] = caps

@@ -27,6 +27,7 @@ class GatewayLed:
         self._led_online = set()
         self._led_rechecks = {}
         self._led_models = {}
+        self._led_proof_epoch = {}
         self._led_probes = {}
         self._led_probe_lock = asyncio.Lock()
         self._led_up = False
@@ -72,6 +73,16 @@ class GatewayLed:
         self._led_state[eid] = v
         self.update_listeners(eid, [{"attr": "terncyButtonLed", "value": v}])
 
+    def _led_revoke(self, eid):
+        """Invalidate endpoint proof and all work from its earlier identity."""
+        self._led_proof_epoch[eid] = self._led_proof_epoch.get(eid, 0) + 1
+        if self.button_led_readable(eid):
+            self._led_caps[eid] = (True, False)
+        for pending in (self._led_probes, self._led_rechecks):
+            if task := pending.pop(eid, None):
+                task.cancel()
+        self._led_state_update(eid, None)
+
     def _led_probe(self, eid):
         if not self.button_led_available(eid) or eid in self._led_probes:
             return
@@ -81,12 +92,14 @@ class GatewayLed:
                     return
                 generation = self._led.generation
                 identity = self._led_models.get(eid)
+                epoch = self._led_proof_epoch.get(eid, 0)
                 model = identity[1] if identity else None
                 # Known families have documented proto3 zero semantics; other
                 # families require an explicit scalar before writes are offered.
                 value = await self._led.read(eid, explicit_read=model not in READABLE)
                 if (type(value) is bool and generation == self._led.generation
-                    and self.button_led_available(eid) and self._led_models.get(eid) == identity):
+                    and self.button_led_available(eid) and self._led_models.get(eid) == identity
+                    and self._led_proof_epoch.get(eid, 0) == epoch):
                     self._led_caps[eid] = (True, True)
                     if hasattr(self, "parsed_devices"):
                         self._ensure_led_entity(eid)
@@ -142,9 +155,10 @@ class GatewayLed:
                 t.cancel()
             self._led_probes.clear()
         for eid in tuple(self._led_caps):
-            self._led_state_update(eid, None)
             if not up and eid in self._led_models:
-                self._led_caps[eid] = (True, False)
+                self._led_revoke(eid)
+            else:
+                self._led_state_update(eid, None)
             if up:
                 if eid in self._led_models:
                     self._led_probe(eid)
@@ -171,4 +185,11 @@ class GatewayLed:
             or self.button_led_mode(eid) not in ("independent", "follow")
         ):
             return False
-        return await self._led.write(eid, enabled)
+        epoch = self._led_proof_epoch.get(eid, 0)
+        identity = self._led_models.get(eid)
+        mode = self.button_led_mode(eid)
+        def eligible():
+            return (self.button_led_available(eid) and self.button_led_supported(eid)
+                and self._led_proof_epoch.get(eid, 0) == epoch
+                and self._led_models.get(eid) == identity and self.button_led_mode(eid) == mode)
+        return await self._led.write(eid, enabled, eligible=eligible)

@@ -280,17 +280,18 @@ class LedChannel:
         self.report(eid, v)
         return v
 
-    async def write(self, eid, val):
+    async def write(self, eid, val, *, eligible=lambda: True):
         gen = self.generation
         async with self.lock:
             ws = self.ws
-            if gen != self.generation or ws is None or await self._rpc(eid, val) != 0:
+            if (not eligible() or gen != self.generation or ws is None
+                or await self._rpc(eid, val) != 0):
                 return False
             for delay in READBACK:
                 if delay:
                     await asyncio.sleep(delay)
-                if gen != self.generation or ws is not self.ws:
+                if not eligible() or gen != self.generation or ws is not self.ws:
                     return False
-                if await self.read(eid) is val:
+                if await self.read(eid) is val and eligible():
                     return True
             return False
