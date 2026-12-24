@@ -25,7 +25,7 @@ from custom_components.terncy.switch import TerncyWallSwitch
 
 async def smoke():
     assert version("homeassistant") == "2025.4.2"
-    assert version("terncy") == "0.4.1"
+    assert version("terncy") == "0.4.2"
     assert sys.version_info[:2] == (3, 13)
     assert issubclass(TerncyWallSwitch, SwitchEntity)
     assert callable(dr.DeviceRegistry.async_get_or_create)
