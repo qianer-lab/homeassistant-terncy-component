@@ -19,6 +19,7 @@ BINDINGS = "button_led_bindings"
 FOLLOW = "follow"
 MODES = ("factory", "independent", FOLLOW)
 DOMAINS = {"light", "switch"}
+RECONCILE_INTERVAL = timedelta(seconds=30)
 
 
 def allowed_target(hass, entity_id):
@@ -96,6 +97,7 @@ class ButtonBindings:
         self._last_press = {}
         self._queued_at = {}
         self._write_budget = {}
+        self._independent_poll_task = None
         self.stats = {"confirmed": 0, "read_failed": 0, "write_failed": 0,
                       "errors": 0, "conflicts_paused": 0, "last_confirmed_ms": None}
         self._stopped = False
@@ -113,9 +115,17 @@ class ButtonBindings:
                 f"{DOMAIN}_led_button_pressed", self._pressed
             ))
         self._sync_cfg = {eid: cfg for eid, cfg in follow.items() if cfg.get("sync_led") is True}
+        self._independent_cfg = tuple(
+            eid for eid, cfg in self.config.items()
+            if isinstance(cfg, dict) and cfg.get("mode") == "independent"
+            and cfg.get("gateway_id") == self.gateway.unique_id
+        )
+        if self._sync_cfg or self._independent_cfg:
+            self._removers.append(
+                async_track_time_interval(self.hass, self._tick, RECONCILE_INTERVAL)
+            )
         if self._sync_cfg:
             self._removers.extend((
-                async_track_time_interval(self.hass, self._reconcile, timedelta(seconds=30)),
                 self.hass.bus.async_listen(f"{DOMAIN}_led_ready", self._gateway_ready),
                 self.hass.bus.async_listen(er.EVENT_ENTITY_REGISTRY_UPDATED, self._registry_changed),
             ))
@@ -164,6 +174,26 @@ class ButtonBindings:
             self._schedule(eid)
 
     @callback
+    def _tick(self, now):
+        self._reconcile(now)
+        # Reconnect already triggers a read/probe in GatewayLed. The independent
+        # timer is only a fallback for silent external changes; it never writes.
+        # Bound outstanding work even when the gateway is slow or many keys
+        # are configured. No queued catch-up burst after a prior poll.
+        if (not self._stopped and self._independent_cfg
+                and (self._independent_poll_task is None or self._independent_poll_task.done())):
+            self._independent_poll_task = self._track(self._poll_independent())
+
+    async def _poll_independent(self):
+        for eid in self._independent_cfg:
+            if not self._ready(eid):
+                continue
+            try:
+                await self.gateway.async_poll_button_led(eid)
+            except Exception as error:
+                _LOGGER.debug("Independent indicator refresh failed (%s)", type(error).__name__)
+
+    @callback
     def _reconcile(self, _now):
         # A periodic verified read also catches short reconnects or a changed LED
         # after startup, without writing unchanged state. No light service here.
@@ -192,6 +222,7 @@ class ButtonBindings:
         task = self.hass.async_create_task(coro)
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
+        return task
 
     def _ready(self, eid):
         # Options are updated before HA finishes unloading the old coordinator.

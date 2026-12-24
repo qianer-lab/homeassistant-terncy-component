@@ -5,6 +5,7 @@ import logging
 import tempfile
 import unittest
 from types import MappingProxyType
+from unittest.mock import patch
 
 from aiohttp import web
 from homeassistant.components import switch
@@ -14,6 +15,7 @@ from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.entity_platform import EntityPlatform
 from custom_components.terncy import switch as terncy_switch, event as terncy_event
 from custom_components.terncy.core.gateway import TerncyGateway
+from custom_components.terncy.binding import ButtonBindings
 from custom_components.terncy.hass.entity import TerncyEntity
 from test_mqtt_led import Broker, EID, HUB, USER, make_cert
 
@@ -67,6 +69,7 @@ class NativeLedServiceTests(unittest.IsolatedAsyncioTestCase):
                 async with asyncio.timeout(4):
                     while not predicate():
                         await asyncio.sleep(.01)
+            manager = None
             try:
                 gw.setup_device(record,services)
                 await hass.async_block_till_done()
@@ -89,6 +92,24 @@ class NativeLedServiceTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(broker.registers[k],0)
                     self.assertEqual(hass.states.get(entity_id).state,"off")
                     self.assertEqual(hass.states.get(relay_ids[k]).state,"off")
+                # Real Core timer, real native LED entity, response-only broker.
+                # External physical state changes have no unsolicited push.
+                before_writes=broker.log.count("write")
+                broker.registers[key1]=1
+                manager=ButtonBindings(hass,gw,entry)
+                with patch("custom_components.terncy.binding.RECONCILE_INTERVAL", datetime.timedelta(seconds=.10)):
+                    manager.start()
+                await until(lambda: hass.states.get(led_ids[key1]).state=="on")
+                self.assertEqual(hass.states.get(led_ids[key2]).state,"off")
+                self.assertEqual(hass.states.get(relay_ids[key1]).state,"off")
+                broker.registers[key1]=0
+                broker.registers[key2]=1
+                await until(lambda: hass.states.get(led_ids[key1]).state=="off" and hass.states.get(led_ids[key2]).state=="on")
+                broker.registers[key2]=0
+                await until(lambda: hass.states.get(led_ids[key2]).state=="off")
+                self.assertEqual(broker.log.count("write"),before_writes)
+                await manager.stop()
+                manager=None
                 gw.setup_device(record,services)
                 await hass.async_block_till_done()
                 self.assertEqual(len(platforms[0].entities),original_count)
@@ -121,6 +142,8 @@ class NativeLedServiceTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(gw.button_led_supported(key1))
                 self.assertEqual(broker.log.count("write"),writes)
             finally:
+                if manager:
+                    await manager.stop()
                 await gw._led.stop()
                 gw.api._connection=None
                 for platform in platforms:

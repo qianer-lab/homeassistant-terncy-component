@@ -65,6 +65,7 @@ class BindingTests(unittest.IsolatedAsyncioTestCase):
         )
         self.gw = _NS(unique_id="hub-1",is_connected=True, button_led_supported=lambda e: e=="ep4",
                       async_get_button_led=AsyncMock(return_value=False),
+                      async_poll_button_led=AsyncMock(return_value=False),
                       async_set_button_led=AsyncMock(return_value=True))
         self.options = {"enable_mqtt_led":True, "button_led_bindings":{"ep4":{
             "mode":"follow", "gateway_id":"hub-1",
@@ -100,12 +101,57 @@ class BindingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.listeners,{})
         self.gw.async_get_button_led.assert_not_called()
 
-    async def test_factory_and_independent_are_not_bindings(self):
-        for mode in ("factory","independent"):
-            self.cfg["mode"]=mode
-            self.start()
-            self.assertEqual(self.listeners,{})
-            await self.instance.stop()
+    async def test_factory_does_not_start_polling(self):
+        self.cfg["mode"]="factory"
+        self.start()
+        self.assertEqual(self.listeners,{})
+        self.gw.async_poll_button_led.assert_not_called()
+
+    async def test_independent_timer_is_read_only_and_scoped(self):
+        self.cfg["mode"]="independent"
+        self.options["button_led_bindings"]["ep5"]={
+            "mode":"independent","gateway_id":"other-hub"}
+        self.start()
+        self.assertEqual(set(self.listeners),{"timer"})
+        self.gw.async_poll_button_led.assert_not_called()  # gateway probes on connect
+        self.listeners["timer"](None)
+        await asyncio.sleep(0)
+        self.gw.async_poll_button_led.assert_awaited_once_with("ep4")
+        self.gw.async_get_button_led.assert_not_called()
+        self.gw.async_set_button_led.assert_not_called()
+        self.hass.services.async_call.assert_not_called()
+        self.gw.is_connected=False
+        self.listeners["timer"](None)
+        await asyncio.sleep(0)
+        self.gw.async_poll_button_led.assert_awaited_once()
+        self.gw.is_connected=True
+        self.entry.options={"enable_mqtt_led":True,"button_led_bindings":{}}
+        self.listeners["timer"](None)
+        await asyncio.sleep(0)
+        self.gw.async_poll_button_led.assert_awaited_once()
+
+    async def test_independent_slow_poll_does_not_queue_or_survive_unload(self):
+        self.cfg["mode"]="independent"
+        entered, cancelled = asyncio.Event(), asyncio.Event()
+        async def slow(_):
+            entered.set()
+            try:
+                await asyncio.Future()
+            finally:
+                cancelled.set()
+        self.gw.async_poll_button_led.side_effect=slow
+        self.start()
+        self.listeners["timer"](None)
+        await asyncio.wait_for(entered.wait(),1)
+        for _ in range(100):
+            self.listeners["timer"](None)
+        await asyncio.sleep(0)
+        self.gw.async_poll_button_led.assert_awaited_once()
+        await self.instance.stop()
+        self.assertTrue(cancelled.is_set())
+        self.assertEqual(self.listeners,{})
+        self.gw.async_set_button_led.assert_not_called()
+        self.hass.services.async_call.assert_not_called()
 
     async def test_start_and_status_events_only_manage_led(self):
         self.start()
