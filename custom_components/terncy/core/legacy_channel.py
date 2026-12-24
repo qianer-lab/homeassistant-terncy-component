@@ -66,6 +66,7 @@ class LegacyTerncy(Terncy):
 
     async def _start_websocket(self):
         end = self.route
+        counts = dict(text=0, binary=0, malformed=0, matched=0, unmatched=0, events=0, pings=0)
         if not end[0]:
             return
         try:
@@ -92,7 +93,7 @@ class LegacyTerncy(Terncy):
                 # aiohttp checks CA or fingerprint before HTTP upgrade. Reject
                 # redirects on both routes so credentials never follow redirects.
                 async with asyncio.timeout(12):
-                    ws = await session.ws_connect(url, ssl=tls, autoping=False, max_msg_size=_MAX)
+                    ws = await session.ws_connect(url, ssl=tls, autoping=False, max_msg_size=_MAX, compress=15)
                 self._connection = LegacySocket(ws)
                 self.accepted_endpoint = end
                 if self._event_handler:
@@ -102,21 +103,31 @@ class LegacyTerncy(Terncy):
                         await ws.pong(msg.data)
                     elif msg.type == aiohttp.WSMsgType.PONG:
                         self._connection.pong(msg.data)
-                    elif msg.type == aiohttp.WSMsgType.TEXT:
+                    elif msg.type in (aiohttp.WSMsgType.TEXT, aiohttp.WSMsgType.BINARY):
+                        # Upstream websockets yields either str or bytes; both
+                        # are accepted by json.loads, including binary JSON.
+                        counts["text" if msg.type == aiohttp.WSMsgType.TEXT else "binary"] += 1
                         try:
                             obj = json.loads(msg.data)
                         except (ValueError, TypeError):
+                            counts["malformed"] += 1
                             continue
                         if not isinstance(obj, dict):
+                            counts["malformed"] += 1
                             continue
                         reply = obj.get("rspId")
                         if isinstance(reply, str):
                             fut = self._pending_requests.get(reply)
                             if fut and not fut.done():
+                                counts["matched"] += 1
                                 fut.set_result(obj)
+                            else:
+                                counts["unmatched"] += 1
                         if obj.get("intent") == "event" and self._event_handler:
+                            counts["events"] += 1
                             self._event_handler(self, EventMessage(obj))
                         elif obj.get("intent") == "ping":
+                            counts["pings"] += 1
                             await ws.send_str('{"intent":"pong"}')
                     else:
                         if msg.type == aiohttp.WSMsgType.ERROR:
@@ -127,6 +138,8 @@ class LegacyTerncy(Terncy):
             # URL query includes credentials; never log exception text.
             _LOG.warning("Legacy connection rejected/closed (%s)", type(exc).__name__)
         finally:
+            # Do not log payloads, IDs, URL/query, username, or token.
+            _LOG.info("Legacy JSON session frame counts: %s", counts)
             socket, self._connection = self._connection, None
             for fut in self._pending_requests.values():
                 if not fut.done():

@@ -1,5 +1,6 @@
 """Real HA event bus and actual SDK WS connection; synthetic loopback only."""
 import asyncio
+import json
 from pathlib import Path
 import sys
 from types import SimpleNamespace as NS
@@ -33,11 +34,18 @@ class Server:
         self.ignore_sync = False
         self.fail_types = set()
         self.enumerations = {}
+        self.binary_types = {"room", "device"}
+        self.compressed_connections = []
 
     async def handler(self, req):
-        ws = web.WebSocketResponse(autoping=False)
+        # The upstream websockets client offers permessage-deflate; negotiate
+        # compression with both clients and assert decoded query contract.
+        assert req.query["username"] == USER and req.query["token"] == "synthetic"
+        assert req.query["clientId"]
+        ws = web.WebSocketResponse(autoping=False, compress=True)
         await ws.prepare(req)
         self.connections.append(ws)
+        self.compressed_connections.append(bool(ws.compress))
         async for msg in ws:
             if msg.type == WSMsgType.PING:
                 if not self.ignore_ping:
@@ -52,11 +60,23 @@ class Server:
                 if kind in self.fail_types:
                     self.fail_types.remove(kind)
                     continue
-                await ws.send_json({"rspId":content["reqId"], "entities":self.enumerations.get(kind,[])})
+                reply = {"rspId":content["reqId"], "entities":self.enumerations.get(kind,[])}
+                if kind in self.binary_types:
+                    # Malformed binary and unrelated valid response must not
+                    # consume the registered waiter; valid binary JSON does.
+                    await ws.send_bytes(b"\xff")
+                    await ws.send_bytes(json.dumps({"rspId":"unrelated","entities":[]}).encode())
+                    await ws.send_bytes(json.dumps(reply).encode())
+                else:
+                    await ws.send_json(reply)
         return ws
 
-    async def press(self):
-        await self.connections[-1].send_json({"intent":"event","type":"keyPressed","entities":[{"id":EID,"attributes":[{"times":1}]}]})
+    async def press(self, binary=False):
+        payload = {"intent":"event","type":"keyPressed","entities":[{"id":EID,"attributes":[{"times":1}]}]}
+        if binary:
+            await self.connections[-1].send_bytes(json.dumps(payload).encode())
+        else:
+            await self.connections[-1].send_json(payload)
 
 async def server(stack, ctx):
     instance=Server()
@@ -162,7 +182,7 @@ async def main():
                 await until(lambda:len(first.connections)==2 and gw.is_connected)
                 await until(lambda:gw._legacy_refresh is not None and gw._legacy_refresh.done())
                 assert gw.room_data=={"area-0001":"Fixture room"}
-                assert len(first.connections)==2
+                assert len(first.connections)==2 and all(first.compressed_connections)
                 for kind in ("device","devicegroup","scene"):
                     assert [r["type"] for r in first.requests].count(kind)==2
                 assert not gw._legacy_refresh.exception()
@@ -174,7 +194,8 @@ async def main():
                     await entity.async_added_to_hass()
                 assert sum(len(v) for v in gw._listeners.values())==3
                 print("PASS same healthy WSS: device/group/scene transient read failures recovered with bounded retry")
-                await first.press()
+                print("PASS compressed TEXT/BINARY JSON responses, malformed binary and unmatched correlation ignored")
+                await first.press(binary=True)
                 await until(lambda:len(received)==1)
                 assert received[0]=={"device_id":"fixture-id","source":EID,"click_times":1}
                 # Duplicate mDNS and temporary removal must not tear down a healthy session.
@@ -186,7 +207,7 @@ async def main():
                 await first.connections[-1].close()
                 hass.bus.async_fire(TERNCY_EVENT_SVC_UPDATE,{CONF_DEVID:HUB,CONF_IP:"127.0.0.1","port":p2})
                 await until(lambda:len(second.connections)==1 and gw.is_connected)
-                await second.press()
+                await second.press(binary=True)
                 await until(lambda:len(received)==2)
                 # Abnormal close, same route, no fresh discovery packet.
                 second.connections[-1]._req.transport.abort()
@@ -217,6 +238,8 @@ async def main():
                 assert isinstance(outcome,ConnectionError) and not gw.api._pending_requests
                 second.ignore_sync=False
                 await until(lambda:len(second.connections)==4 and gw.is_connected)
+                await until(lambda:gw._legacy_refresh is not None and gw._legacy_refresh.done())
+                assert not gw._legacy_refresh.exception() and all(second.compressed_connections)
                 # Reused/wrong endpoint after a valid migration: no upgrade,
                 # preserve last authenticated route and no extra automation action.
                 await second.connections[-1].close()
