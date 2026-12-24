@@ -195,7 +195,7 @@ class GatewayLed:
         self._led_state_update(eid, value)
         if type(value) is bool and not self.button_led_supported(eid):
             self._led_probe(eid)
-        if value is None and self.button_led_mode(eid) in ("independent", "follow"):
+        if value is None and (self.button_led_supported(eid) or self.button_led_mode(eid) in ("independent", "follow")):
             if eid not in self._led_rechecks:
 
                 async def recheck():
@@ -249,14 +249,15 @@ class GatewayLed:
             return None
         return await self._led.read(eid)
 
-    async def async_poll_button_led(self, eid):
-        """Low-frequency read-only refresh of an opted-in independent key."""
+    async def async_poll_button_led(self, eid, *, status_only=False):
+        """Read-only refresh; status observation is never write authority."""
         channel = self._led
         if not channel:
             return None
         generation = channel.generation
         epoch = self._led_proof_epoch.get(eid, 0)
         identity = self._led_models.get(eid)
+        mode = self.button_led_mode(eid)
 
         # Serialize the fallback read with manual write/readback transactions.
         # Otherwise a slow, pre-write response can restore an older HA value.
@@ -264,7 +265,8 @@ class GatewayLed:
             if (
                 self._led is not channel or generation != channel.generation
                 or self.config_entry.options.get("enable_mqtt_led") is not True
-                or self.button_led_mode(eid) != "independent"
+                or self.button_led_mode(eid) != mode
+                or (mode not in ("factory", "follow") if status_only else mode != "independent")
                 or not self.button_led_available(eid)
                 or not self.button_led_supported(eid)
                 or not self.button_led_readable(eid)

@@ -46,6 +46,9 @@
       },
       "motion_right": {
         "name": "Motion Right"
+      },
+      "button_led_status": {
+        "name": "Indicator status"
       }
     },
     "switch": {
@@ -119,6 +122,24 @@
             }
           }
         }
+      }
+    },
+    "sensor": {
+      "button_led_mode": {
+        "name": "Indicator mode",
+        "state": {
+          "factory": "Factory",
+          "independent": "Independent",
+          "follow": "Follow"
+        }
+      },
+      "button_led_targets": {
+        "name": "Indicator targets"
+      }
+    },
+    "button": {
+      "button_led_cancel": {
+        "name": "Cancel local indicator binding"
       }
     }
   },

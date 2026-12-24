@@ -54,7 +54,9 @@ from ..const import (
 )
 from ..hass.add_entities import create_entity, ha_add_entity
 from ..hass.entity import TerncyEntity
-from ..hass.entity_descriptions import TerncyEntityDescription, TerncySwitchDescription
+from ..hass.entity_descriptions import (TerncyEntityDescription, TerncySwitchDescription,
+    TerncyBinarySensorDescription, TerncySensorDescription, EntityCategory)
+from homeassistant.const import Platform
 from .led_gateway import GatewayLed, capability
 from ..hub_monitor import TerncyHubManager
 from ..profiles import PROFILES
@@ -567,17 +569,36 @@ class TerncyGateway(GatewayLed):
             self._led_safe(self._led_device_seen, model, device_data, svc, online)
 
     def _ensure_led_entity(self, eid):
-        device = self.parsed_devices.get(eid)
-        if device is None or self.button_led_mode(eid) != "independent":
+        # Keep UI entities separate from the original SDK device entity list.
+        # Proof is required before adding any LED UI; mode never changes status ID.
+        if eid not in self.parsed_devices or not self.button_led_supported(eid):
             return
-        if eid in self._led_entities:
-            return
-        entity = create_entity(self, eid, TerncySwitchDescription(
-            key="button_led", sub_key="button_led", name="Button indicator",
-            icon="mdi:led-on", value_attr="terncyButtonLed"), [])
-        entity._attr_device_info = DeviceInfo(identifiers={(DOMAIN, eid)})
-        self._led_entities[eid] = entity
-        self._led_safe(ha_add_entity, self.hass, self.config_entry, entity)
+        descriptions = [
+            TerncyBinarySensorDescription(key="button_led_status", sub_key="button_led_status",
+                translation_key="button_led_status", icon="mdi:led-on"),
+            TerncySensorDescription(key="button_led_mode", sub_key="button_led_mode",
+                translation_key="button_led_mode", icon="mdi:cog", entity_category=EntityCategory.DIAGNOSTIC),
+            TerncySensorDescription(key="button_led_targets", sub_key="button_led_targets",
+                translation_key="button_led_targets", icon="mdi:link-variant", entity_category=EntityCategory.DIAGNOSTIC),
+        ]
+        if self.button_led_mode(eid) != "factory":
+            descriptions.append(TerncyEntityDescription(PLATFORM=Platform.BUTTON,
+                key="button_led_cancel", sub_key="button_led_cancel",
+                translation_key="button_led_cancel", icon="mdi:link-variant-off", entity_category=EntityCategory.CONFIG))
+        if self.button_led_mode(eid) == "independent":
+            descriptions.append(TerncySwitchDescription(key="button_led", sub_key="button_led",
+                name="Button indicator", icon="mdi:led-on", value_attr="terncyButtonLed"))
+        entities = self._led_entities.setdefault(eid, {})
+        for description in descriptions:
+            if description.key in entities:
+                continue
+            try:
+                entity = create_entity(self, eid, description, [])
+                entity._attr_device_info = DeviceInfo(identifiers={(DOMAIN, eid)})
+                ha_add_entity(self.hass, self.config_entry, entity)
+                entities[description.key] = entity
+            except Exception as exc:
+                self.logger.warning("LED UI entity ignored failure (%s)", type(exc).__name__)
 
     async def _fetch_data(self, ent_type: str) -> list:
         response = await self.api.get_entities(ent_type, True)

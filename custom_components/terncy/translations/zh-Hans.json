@@ -21,6 +21,9 @@
       },
       "motion_right": {
         "name": "右侧有人移动"
+      },
+      "button_led_status": {
+        "name": "指示灯状态"
       }
     },
     "switch": {
@@ -94,6 +97,24 @@
             }
           }
         }
+      }
+    },
+    "sensor": {
+      "button_led_mode": {
+        "name": "指示灯管理模式",
+        "state": {
+          "factory": "原厂管理",
+          "independent": "独立控制",
+          "follow": "跟随管理"
+        }
+      },
+      "button_led_targets": {
+        "name": "指示灯绑定目标"
+      }
+    },
+    "button": {
+      "button_led_cancel": {
+        "name": "取消本地指示灯绑定"
       }
     }
   },
