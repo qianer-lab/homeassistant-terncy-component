@@ -65,6 +65,7 @@ class Broker:
     def __init__(self):
         self.log = []
         self.register = 0
+        self.registers = {}
         self.code = 0
         self.reject_auth = False
         self.ignore = False
@@ -93,16 +94,21 @@ class Broker:
                 env = {f: v for f, t, v in w.fields(b[off + 2 :])}
                 write = 63 in env
                 a = {f: v for f, t, v in w.fields(env[63 if write else 41])}
-                assert a[1] == EID.encode() and a[2] == 41 and env[3] == USER.encode()
+                eid = a[1].decode()
+                assert (eid == EID or eid in self.registers) and a[2] == 41 and env[3] == USER.encode()
                 self.log.append("write" if write else "read")
                 if self.mute:
                     continue
                 if write and not self.code and not self.ignore:
-                    self.register = a[3]
+                    if eid in self.registers:
+                        self.registers[eid] = a[3]
+                    else:
+                        self.register = a[3]
+                value = self.registers.get(eid, self.register)
                 d = (
                     (w.vi(1, self.code) if self.code else b"")
                     if write
-                    else (w.vi(2, self.register) if self.register else b"")
+                    else (w.vi(2, value) if value else b"")
                 )
                 for corr, kind in [
                     (b"stale", 64 if write else 42),
@@ -145,6 +151,7 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         self.g = object.__new__(TerncyGateway)
         g = self.g
         g.hass = Mock()
+        g.logger = Mock()
         g.api = self.api
         g.config_entry = SimpleNamespace(
             entry_id="one",
@@ -294,7 +301,7 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.ch.pending)
 
     def test_profiles(self):
-        self.assertEqual(capability("TERNCY-WS10-D4", 10, 2, EID), (True, True))
+        self.assertEqual(capability("TERNCY-WS10-D4", 10, 2, EID), (True, False))
         for model, fw, endpoint in [
             ("TERNCY-WS10-D4", 3, EID),
             ("TERNCY-WS10-D4", 10, EID[:-1] + "1"),
@@ -302,6 +309,80 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         ]:
             self.assertEqual(capability(model, fw, 2, endpoint), (True, False))
         self.assertEqual(capability("TERNCY-WS10-D4", 10, 4, EID), (False, False))
+
+    async def test_dynamic_read_proof_for_known_and_unknown_family(self):
+        # Simulated actual endpoint -- no command is issued in Factory mode.
+        g = self.g
+        g.config_entry.options["button_led_bindings"] = {}
+        g._led_models[EID] = ("device", "TERNCY-WS10-D4", "10")
+        g._led_caps[EID] = (True, False)
+        b, _ = await self.go()
+        await self.until(lambda: g.button_led_supported(EID))
+        self.assertNotIn("write", b.log)
+        self.assertFalse(await g.async_set_button_led(EID, True))
+        # User explicitly selects independent control.
+        g.config_entry.options["button_led_bindings"][EID] = {"gateway_id": HUB, "mode": "independent"}
+        self.assertTrue(await g.async_set_button_led(EID, True))
+        self.assertTrue(await g.async_set_button_led(EID, False))
+        # Unknown family must show explicit read value, never omitted zero
+        # or wrong/unrelated report. A positive observed read qualifies.
+        g._led_models[EID] = ("device", "TERNCY-WS99-D4", "1")
+        g._led_caps[EID] = (True, False)
+        g._led_probe(EID)
+        await self.until(lambda: EID not in g._led_probes)
+        self.assertFalse(g.button_led_supported(EID))
+        self.assertFalse(await g.async_set_button_led(EID, True))
+        await b.event(1, "event/another-hub")
+        self.assertFalse(g.button_led_supported(EID))
+        b.register = 1
+        await b.event(1)
+        await self.until(lambda: g.button_led_supported(EID))
+        self.assertTrue(await g.async_set_button_led(EID, False))
+
+    async def test_all_known_keys_are_independently_writable_after_reads(self):
+        g = self.g
+        g.config_entry.options["button_led_bindings"] = {}
+        g._led_caps.clear()
+        g._led_online.clear()
+        keys = {}
+        for prefix, model, count in (("0011223344556677", "TERNCY-WS10-D4", 4), ("1122334455667788", "TERNCY-WS04-D3", 3)):
+            for n in range(1, count + 1):
+                eid = f"{prefix}-{n:02}"
+                keys[eid] = 0
+                g._led_models[eid] = (prefix, model, "10")
+                g._led_caps[eid] = capability(model, "10", 2, eid)
+                g._led_online.add(eid)
+        b, p = await self.server()
+        b.registers.update(keys)
+        self.addAsyncCleanup(self.ch.stop)
+        self.ch.route(HUB, "127.0.0.1", p)
+        await self.until(lambda: all(g.button_led_supported(eid) for eid in keys))
+        self.assertEqual(b.log.count("read"), len(keys))
+        self.assertNotIn("write", b.log)
+        for eid in keys:
+            g.config_entry.options["button_led_bindings"][eid] = {"gateway_id": HUB, "mode": "independent"}
+            ent = TerncyButtonLed(g, eid, TerncySwitchDescription(key="button_led",sub_key="button_led"), [])
+            ent._attr_available = True
+            self.assertEqual(ent.unique_id, eid + "_button_led")
+            await ent.async_turn_on()
+            self.assertEqual([k for k,v in b.registers.items() if v], [eid])
+            await ent.async_turn_off()
+            self.assertFalse(any(b.registers.values()))
+
+    def test_every_key_candidate_but_never_preapproved(self):
+        for model, count in (("TERNCY-WS01-D1", 1), ("TERNCY-WS02-D2", 2), ("TERNCY-WS04-D3", 3), ("TERNCY-WS10-D4", 4)):
+            for n in range(1, count + 1):
+                self.assertEqual(capability(model, 10, 2, EID[:-2] + f"{n:02}"), (True, False))
+        for model in ("TERNCY-PLUG", "TERNCY-DIAL", "TERNCY-RELAY", None):
+            self.assertEqual(capability(model, 10, 2, EID), (False, False))
+        self.assertEqual(capability("TERNCY-WS04-D3", 10, 2, EID), (False, False))
+        self.assertEqual(capability("TERNCY-WS10-D4", 10, 2, EID[:-2] + "00"), (False, False))
+        body = w.ld(2, b"correlation") + w.ld(42, b"")
+        self.assertEqual(w.result(body), ("correlation", 42, 0))
+        self.assertEqual(w.result(body, explicit_read=True), ("correlation", 42, None))
+        bad = w.ld(2, b"correlation") + w.ld(42, w.vi(3, 1))
+        with self.assertRaises(ValueError):
+            w.result(bad)
 
     def test_suback_connack_and_bounds(self):
         for bad in (b"", b"\1\0", b"\0\1", b"\0\5"):

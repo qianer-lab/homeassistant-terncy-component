@@ -7,10 +7,10 @@
   ],
   "config_flow": true,
   "dependencies": ["zeroconf"],
-  "documentation": "https://github.com/qianer-lab/homeassistant-terncy-component/blob/develop/v1.0.60-led/README.md",
+  "documentation": "https://github.com/qianer-lab/homeassistant-terncy-component/blob/candidate/v1.0.60-led-enhanced/README.md",
   "integration_type": "hub",
   "iot_class": "local_push",
-  "requirements": ["terncy==0.4.1","websockets>=10.3"],
+  "requirements": ["terncy==0.4.2","websockets>=10.3"],
   "version": "1.0.60",
   "zeroconf": [
       {"type":"_websocket._tcp.local.","name":"box-*"}
