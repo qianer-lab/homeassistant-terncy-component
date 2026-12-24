@@ -1,6 +1,8 @@
 # homeassistant-terncy-component
 小燕系统支持 Home Assistant 插件
 
+**基于 v1.0.60 的 Fork 开发分支：** LED 扩展以 HA Core 2025.4.2 为兼容测试基线。已有安装请使用[原位升级与回退流程](docs/qa/upgrade-rollback-v1.0.60.zh.md)，详见[LED 配置与验收](docs/qa/ha-2025.4.2-led.zh.md)。下文原版安装链接指向上游，并非本分支 LED 候选。本分支尚未作为 HACS 目录发布，勿将分支新增问题当成上游缺陷反馈。保留[原 MIT 许可证](LICENSE)及原作者 rxwen（2021 年）署名。
+
 [Readme in English](README.md)
 
 
@@ -10,7 +12,7 @@
 ## 插件信息
 
 - ha_iot_class: Local Push
-- home assistant 版本要求: '2022.12.0'
+- home assistant 版本要求: '2025.4.2'（LED 分支支持基线）
 - ha_config_flow: true
 - ha_domain: terncy
 

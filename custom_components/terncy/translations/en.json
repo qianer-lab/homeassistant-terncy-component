@@ -15,11 +15,11 @@
         }
       },
       "confirm": {
-        "description": "You are about to add the `{name}` to Home Assistant.\n\n**To complete the process, you may have to approve access request in Terncy App after you submit access request.**\n\n",
+        "description": "You are about to add the `{name}` to Home Assistant.\n\n**To complete the process, you may have to approve access request in Terncy App after you submit access request.**",
         "title": "Confirm adding Terncy Home Center"
       },
       "begin_pairing": {
-        "description": "You are adding the `{name}` to Home Assistant.\n\n**To complete the process, please approve the access request in Terncy App. Then submit again.**\n\n",
+        "description": "You are adding the `{name}` to Home Assistant.\n\n**To complete the process, please approve the access request in Terncy App. Then submit again.**",
         "title": "Adding Terncy Home Center"
       }
     }
