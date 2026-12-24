@@ -125,12 +125,67 @@
   "options": {
     "step": {
       "init": {
+        "title": "Terncy settings",
+        "menu_options": {
+          "settings": "Hub settings",
+          "button": "Panel button and indicator bindings"
+        }
+      },
+      "settings": {
         "title": "Settings",
         "data": {
           "debug": "Debug Logging",
           "export_device_groups": "Export device groups",
-          "export_scenes": "Export scenes as switches"
+          "export_scenes": "Export scenes as switches",
+          "enable_mqtt_led": "Enable local button indicator extension",
+          "mqtt_led_cert_sha256": "MQTT gateway SHA-256 certificate fingerprint (optional for self-signed TLS)"
+        },
+        "description": "The extension is off by default. Enable it, then configure each supported endpoint separately. Only enter a fingerprint verified through a trusted channel; leave blank for a publicly trusted certificate."
+      },
+      "button": {
+        "title": "Select a button endpoint",
+        "data": {
+          "endpoint": "Button endpoint"
         }
+      },
+      "binding": {
+        "title": "Binding for {endpoint}",
+        "description": "Factory leaves the LED and targets untouched. Independent is manual LED control. Follow runs only the options you select. Choose safe lighting or switch loads, never an indirect alias for the panel relay. Disable duplicate click automations yourself. The integration does not change the panel's relay or wireless mode.",
+        "data": {
+          "mode": "Mode",
+          "targets": "Target lights or switches (up to 32)",
+          "aggregate": "Group state rule",
+          "single_press": "Allow a single press to control targets",
+          "sync_led": "Follow target states on the indicator",
+          "invert_led": "Invert indicator"
+        }
+      }
+    },
+    "error": {
+      "invalid_mode": "Choose a valid mode.",
+      "unsupported_button": "Endpoint is not currently writable. Select Factory to remove an old binding.",
+      "invalid_targets": "Select 1–32 registered non-Terncy lights or switches with stable identities, not groups.",
+      "choose_action": "Enable at least one follow option.",
+      "invalid_pin": "Enter 64 hexadecimal characters, optionally colon separated."
+    },
+    "abort": {
+      "enable_led_first": "Enable the indicator extension in Hub settings, then reopen Configure.",
+      "gateway_not_ready": "Hub is not ready.",
+      "no_supported_buttons": "No verified writable button endpoints found."
+    }
+  },
+  "selector": {
+    "led_mode": {
+      "options": {
+        "factory": "Factory (unmanaged)",
+        "independent": "Independent (manual)",
+        "follow": "Follow HA targets"
+      }
+    },
+    "led_aggregate": {
+      "options": {
+        "any": "Any target on",
+        "all": "All targets on"
       }
     }
   }

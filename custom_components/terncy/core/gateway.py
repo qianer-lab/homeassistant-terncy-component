@@ -49,6 +49,7 @@ from ..const import (
     HA_CLIENT_ID,
     TERNCY_EVENT_SVC_ADD,
     TERNCY_EVENT_SVC_REMOVE,
+    TERNCY_EVENT_SVC_UPDATE,
     TERNCY_HUB_ID_PREFIX,
     TERNCY_MANU_NAME,
 )
@@ -84,7 +85,10 @@ SetupHandler = Callable[
 ]
 
 
-class TerncyGateway:
+from .led_gateway import GatewayLed, capability
+
+
+class TerncyGateway(GatewayLed):
     """Represents a Terncy Gateway."""
 
     def __init__(self, hass: HomeAssistant, config_entry: ConfigEntry):
@@ -111,6 +115,7 @@ class TerncyGateway:
         )
         self.logger = logging.getLogger(f"{__name__}.{ip}")
 
+        self._led_init()
         # region 配置项
         self.export_device_groups = config_entry.options.get(
             CONF_EXPORT_DEVICE_GROUPS, True
@@ -124,12 +129,15 @@ class TerncyGateway:
             self.logger.debug("on_hass_stop")
             await self.stop()
 
-        hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, on_hass_stop)
+        config_entry.async_on_unload(
+            hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, on_hass_stop)
+        )
 
     def start(self):
         tern = self.api
         self._stopped = False
 
+        @callback
         def on_terncy_svc_add(event: Event):
             """Terncy service found handler"""
             dev_id = event.data[CONF_DEVID]
@@ -143,6 +151,8 @@ class TerncyGateway:
                     "dev %s's ip address is not valid. %s", dev_id, event.data
                 )
                 return
+            if self._led:
+                self._led.route(dev_id, ip, event.data.get(CONF_PORT, tern.port))
             if not tern.is_connected():
                 tern.ip = ip
                 self.logger = logging.getLogger(f"{__name__}.{ip}")
@@ -150,6 +160,7 @@ class TerncyGateway:
                 self._stopped = False
                 self.async_create_background_task(self.api.start(), "Start")
 
+        @callback
         def on_terncy_svc_remove(event: Event):
             """Terncy service stop handler"""
             dev_id = event.data[CONF_DEVID]
@@ -159,12 +170,35 @@ class TerncyGateway:
             self.logger.debug("on_terncy_svc_remove %s", event.data[CONF_DEVID])
             self.async_create_task(self.stop())
 
-        self.hass.bus.async_listen(TERNCY_EVENT_SVC_ADD, on_terncy_svc_add)
-        self.hass.bus.async_listen(TERNCY_EVENT_SVC_REMOVE, on_terncy_svc_remove)
+        @callback
+        def on_terncy_svc_update(event: Event):
+            if self._led and event.data.get(CONF_DEVID) == self.unique_id:
+                self._led.route(
+                    self.unique_id,
+                    event.data.get(CONF_IP),
+                    event.data.get(CONF_PORT, tern.port),
+                )
+
+        self.config_entry.async_on_unload(
+            self.hass.bus.async_listen(TERNCY_EVENT_SVC_ADD, on_terncy_svc_add)
+        )
+        self.config_entry.async_on_unload(
+            self.hass.bus.async_listen(TERNCY_EVENT_SVC_REMOVE, on_terncy_svc_remove)
+        )
+        if self._led:
+            self.config_entry.async_on_unload(
+                self.hass.bus.async_listen(
+                    TERNCY_EVENT_SVC_UPDATE, on_terncy_svc_update
+                )
+            )
 
         hub_manager = TerncyHubManager.instance(self.hass)
         if (txt_records := hub_manager.hubs.get(tern.dev_id)) and not self.is_connected:
             tern.ip = txt_records[CONF_IP]
+            if self._led:
+                self._led.route(
+                    self.unique_id, tern.ip, txt_records.get(CONF_PORT, tern.port)
+                )
             self.logger.debug("Start connection to %s", tern.dev_id)
             self.async_create_background_task(self.api.start(), "Start")
 
@@ -172,6 +206,8 @@ class TerncyGateway:
 
     async def stop(self):
         self._stopped = True
+        if self._led:
+            await self._led.stop()
         await self.api.stop()
 
     async def reconnect(self):
@@ -269,10 +305,13 @@ class TerncyGateway:
 
         elif isinstance(event, Connected):
             self.logger.info("Connected: %s", self.unique_id)
+            if self._led and self._led.endpoint is None:
+                self._led.route(self.unique_id, self.api.ip, self.api.port)
             self.async_create_task(self.async_refresh_devices())
 
         elif isinstance(event, Disconnected):
             self.logger.warning("Disconnected: %s", self.unique_id)
+            self._led_online.clear()
             for device in self.parsed_devices.values():
                 device.set_available(False)
             if not self._stopped:
@@ -314,6 +353,18 @@ class TerncyGateway:
                         EVENT_DATA_CLICK_TIMES: times,
                     },
                 )
+
+                if self._led and times == 1 and self.button_led_supported(eid):
+                    self.hass.bus.async_fire(
+                        "terncy_led_button_pressed",
+                        {
+                            "entry_id": self.config_entry.entry_id,
+                            "gateway_id": self.unique_id,
+                            "source": eid,
+                            "click_times": times,
+                            "device_id": device_entry.id,
+                        },
+                    )
 
     def _on_key_long_pressed(self, msg_data: SimpleMsgData):
         self.logger.debug("EVENT: keyLongPressed: %s", msg_data)
@@ -393,6 +444,9 @@ class TerncyGateway:
                             device_entry.name,
                         )
                     self.parsed_devices.pop(eid)
+                    self._led_caps.pop(eid, None)
+                    self._led_state.pop(eid, None)
+                    self._led_online.discard(eid)
 
     def _on_entity_updated(self, msg_data: EntityUpdatedMsgData):
         self.logger.debug("EVENT: entityUpdated: %s", msg_data)
@@ -426,6 +480,7 @@ class TerncyGateway:
             did = device_data["id"]
             for device in self.parsed_devices.values():
                 if did == device.did:
+                    self._led_online.discard(device.eid)
                     device.set_available(False)
 
     # endregion
@@ -505,6 +560,18 @@ class TerncyGateway:
                     name = eid
             attributes = svc.get("attributes", [])
 
+            caps = capability(
+                model, device_data.get("version"), svc.get("profile"), eid
+            )
+            changed = caps != self._led_caps.get(eid) or eid not in self._led_online
+            if caps[0]:
+                self._led_caps[eid] = caps
+            else:
+                self._led_caps.pop(eid, None)
+            if caps[0] and online:
+                self._led_online.add(eid)
+            else:
+                self._led_online.discard(eid)
             device = self.parsed_devices.get(eid)
             if not device:
                 # self.logger.debug("New device: %s %s", did, eid)
@@ -525,6 +592,20 @@ class TerncyGateway:
                             or set(description.required_attrs).issubset(attrs)
                         )
                     ]
+                    if (
+                        self._led
+                        and caps[1]
+                        and self.button_led_mode(eid) == "independent"
+                    ):
+                        descriptions.append(
+                            TerncySwitchDescription(
+                                key="button_led",
+                                sub_key="button_led",
+                                name="Button indicator",
+                                icon="mdi:led-on",
+                                value_attr="terncyButtonLed",
+                            )
+                        )
                     if len(descriptions) > 0:
                         identifiers = {(DOMAIN, eid)}
                         device_registry.async_get_or_create(
@@ -555,6 +636,10 @@ class TerncyGateway:
             # update states
             device.set_available(online)
             device.update_state(attributes)
+            if changed and caps[0] and online and self._led_up:
+                if self.button_led_mode(eid) == "independent":
+                    self.async_create_task(self.async_get_button_led(eid))
+                self._led_discovered()
 
     async def _fetch_data(self, ent_type: str) -> list:
         response = await self.api.get_entities(ent_type, True)

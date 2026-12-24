@@ -34,6 +34,8 @@ def _parse_svc(dev_id, info):
     for k in info.properties:
         if info.properties[k] is not None:
             txt_records[k.decode("utf-8")] = info.properties[k].decode("utf-8")
+    # TXT is metadata, not an override of DNS-SD record identity or address.
+    txt_records.update({CONF_DEVID: dev_id, CONF_IP: ip_addr, CONF_PORT: info.port})
     return txt_records
 
 

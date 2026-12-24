@@ -1,0 +1,318 @@
+"""Local, opt-in HA button bindings. No relay/protocol operations live here."""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import timedelta
+import logging
+from time import monotonic
+
+from homeassistant.core import callback, valid_entity_id
+from homeassistant.helpers import device_registry as dr, entity_registry as er
+from homeassistant.helpers.event import async_track_state_change_event, async_track_time_interval
+
+from .const import DOMAIN, EVENT_DATA_CLICK_TIMES, EVENT_DATA_SOURCE
+
+_LOGGER = logging.getLogger(__name__)
+ENABLE = "enable_mqtt_led"
+BINDINGS = "button_led_bindings"
+FOLLOW = "follow"
+MODES = ("factory", "independent", FOLLOW)
+DOMAINS = {"light", "switch"}
+
+
+def allowed_target(hass, entity_id):
+    """Validate backend as well as the picker: no Terncy relay/LED, groups or wildcard."""
+    if not isinstance(entity_id, str) or not valid_entity_id(entity_id):
+        return False
+    if entity_id.partition(".")[0] not in DOMAINS:
+        return False
+    item = er.async_get(hass).async_get(entity_id)
+    state = hass.states.get(entity_id)
+    return (
+        state is not None
+        and item is not None and item.platform not in (DOMAIN, "group")
+        and not item.disabled_by
+        and "entity_id" not in state.attributes
+    )
+
+
+def resolved_targets(hass, binding):
+    """Resolve immutable registry IDs, not names that can be renamed and reused."""
+    targets = binding.get("targets")
+    if not isinstance(targets, list) or not targets or len(targets) > 32:
+        return None
+    ids = binding.get("target_registry_ids", {})
+    reg = er.async_get(hass)
+    result = []
+    for original in targets:
+        key = ids.get(original)
+        item = reg.async_get(key) if isinstance(key, str) else None
+        if item is None or item.id != key or item.disabled_by or item.platform in (DOMAIN, "group"):
+            return None
+        if item.entity_id.partition(".")[0] not in DOMAINS:
+            return None
+        result.append(item.entity_id)
+    return result
+
+
+def target_state(hass, binding, *, for_control=False):
+    """Return True/False/None, never mistake missing/unknown for light OFF."""
+    targets = resolved_targets(hass, binding)
+    if not targets or not all(allowed_target(hass, target) for target in targets):
+        return None
+    values = [hass.states.get(target).state for target in targets]
+    unknown = any(value not in ("on", "off") for value in values)
+    if for_control and unknown:
+        return None  # do not start a partial command against unavailable loads
+    if binding.get("aggregate", "any") == "all":
+        if "off" in values:
+            return False
+        return None if unknown else True
+    if "on" in values:
+        return True
+    return None if unknown else False
+
+
+class ButtonBindings:
+    """An HA config-entry-owned coordinator; state changes never call target services."""
+
+    def __init__(self, hass, gateway, entry):
+        self.hass = hass
+        self.gateway = gateway
+        self.entry = entry
+        self.entry_id = entry.entry_id
+        self.enabled = entry.options.get(ENABLE) is True
+        self.cert_pin = entry.options.get("mqtt_led_cert_sha256", "")
+        self.config = dict(entry.options.get(BINDINGS, {}))
+        self._removers = []
+        self._state_remove = None
+        self._by_target = {}
+        self._debounce = {}
+        self._tasks = set()
+        self._syncing = set()
+        self._dirty = set()
+        self._pressing = set()
+        self._last_press = {}
+        self._queued_at = {}
+        self._write_budget = {}
+        self.stats = {"confirmed": 0, "read_failed": 0, "write_failed": 0,
+                      "errors": 0, "conflicts_paused": 0, "last_confirmed_ms": None}
+        self._stopped = False
+
+    def start(self):
+        if not self.enabled:
+            return
+        follow = {
+            eid: cfg for eid, cfg in self.config.items()
+            if isinstance(cfg, dict) and cfg.get("mode") == FOLLOW
+        }
+        clicks = any(cfg.get("single_press") is True for cfg in follow.values())
+        if clicks:
+            self._removers.append(self.hass.bus.async_listen(
+                f"{DOMAIN}_led_button_pressed", self._pressed
+            ))
+        self._sync_cfg = {eid: cfg for eid, cfg in follow.items() if cfg.get("sync_led") is True}
+        if self._sync_cfg:
+            self._removers.extend((
+                async_track_time_interval(self.hass, self._reconcile, timedelta(seconds=30)),
+                self.hass.bus.async_listen(f"{DOMAIN}_led_ready", self._gateway_ready),
+                self.hass.bus.async_listen(er.EVENT_ENTITY_REGISTRY_UPDATED, self._registry_changed),
+            ))
+            self._refresh_targets()
+            self._reconcile(None)
+
+    @callback
+    def _refresh_targets(self):
+        by_target = {}
+        for eid, cfg in self._sync_cfg.items():
+            for target in resolved_targets(self.hass, cfg) or []:
+                by_target.setdefault(target, set()).add(eid)
+        if by_target == self._by_target:
+            return
+        if self._state_remove:
+            self._state_remove()
+            self._state_remove = None
+        self._by_target = by_target
+        if by_target:
+            self._state_remove = async_track_state_change_event(self.hass, list(by_target), self._changed)
+
+    @callback
+    def _registry_changed(self, event):
+        # Only targeted names/UUIDs can change the subscriptions. Old names
+        # reused by different registry records never regain control.
+        data = event.data
+        entity_id = data.get("entity_id")
+        if data.get("old_entity_id") in self._by_target or entity_id in self._by_target:
+            self._refresh_targets()
+            self._reconcile(None)
+            return
+        item = er.async_get(self.hass).async_get(entity_id) if entity_id else None
+        if item and any(item.id in cfg.get("target_registry_ids", {}).values() for cfg in self._sync_cfg.values()):
+            self._refresh_targets()
+            self._reconcile(None)
+
+    @callback
+    def _gateway_ready(self, event):
+        if (event.data.get("entry_id") == self.entry_id
+                and event.data.get("gateway_id") == self.gateway.unique_id):
+            self._reconcile(None)
+
+    @callback
+    def _changed(self, event):
+        for eid in self._by_target.get(event.data.get("entity_id"), ()):
+            self._schedule(eid)
+
+    @callback
+    def _reconcile(self, _now):
+        # A periodic verified read also catches short reconnects or a changed LED
+        # after startup, without writing unchanged state. No light service here.
+        for eid in self._sync_cfg:
+            self._schedule(eid)
+
+    @callback
+    def _schedule(self, eid):
+        if self._stopped or eid in self._debounce:
+            return
+        self._queued_at.setdefault(eid, monotonic())
+        self._debounce[eid] = self.hass.loop.call_later(.075, self._launch_sync, eid)
+
+    @callback
+    def _launch_sync(self, eid):
+        self._debounce.pop(eid, None)
+        if self._stopped:
+            return
+        if eid in self._syncing:
+            self._dirty.add(eid)
+            return
+        self._syncing.add(eid)
+        self._track(self._sync(eid, self._queued_at.pop(eid)))
+
+    def _track(self, coro):
+        task = self.hass.async_create_task(coro)
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    def _ready(self, eid):
+        # Options are updated before HA finishes unloading the old coordinator.
+        # During that interval revoke old behavior immediately, not on next reload.
+        return (not self._stopped and self.entry.options.get(ENABLE) is True
+                and self.entry.options.get(BINDINGS, {}).get(eid) == self.config.get(eid)
+                and self.gateway.is_connected and self.gateway.button_led_supported(eid)
+                and self.config[eid].get("gateway_id") == self.gateway.unique_id)
+
+    async def _sync(self, eid, queued_at):
+        try:
+            cfg = self.config[eid]
+            if not self._ready(eid) or target_state(self.hass, cfg) is None:
+                return
+            actual = await self.gateway.async_get_button_led(eid)
+            desired = target_state(self.hass, cfg)  # may have changed while awaiting MQTT
+            if actual is None:
+                self.stats["read_failed"] += 1
+                _LOGGER.debug("Button indicator read unavailable; deferring reconciliation")
+                return
+            if not self._ready(eid) or desired is None:
+                return
+            desired ^= cfg.get("invert_led") is True
+            # Follow is authoritative on HA target transitions, never on LED push.
+            # Avoid fighting another controller forever: at most three corrective
+            # writes for an unchanged requested state. A changed HA state or an
+            # explicit reload starts a fresh budget; simple availability does not.
+            last, count = self._write_budget.get(eid, (None, 0))
+            if last != desired:
+                count = 0
+                self._write_budget[eid] = (desired, 0)
+            if actual != desired:
+                if count >= 3:
+                    if count == 3:
+                        self.stats["conflicts_paused"] += 1
+                        self._write_budget[eid] = (desired, 4)
+                        _LOGGER.warning("Indicator correction paused after repeated disagreement; change target or reload")
+                    return
+                self._write_budget[eid] = (desired, count + 1)
+                # True means MQTT ACK plus a matching independent readback.
+                if await self.gateway.async_set_button_led(eid, desired) is True:
+                    elapsed_ms = round((monotonic() - queued_at) * 1000)
+                    self.stats["confirmed"] += 1
+                    self.stats["last_confirmed_ms"] = elapsed_ms
+                    _LOGGER.debug("Button LED confirmed after %d ms (queue, write and verification)", elapsed_ms)
+                else:
+                    self.stats["write_failed"] += 1
+                    _LOGGER.debug("Button LED not confirmed; later reconciliation will read first")
+        except Exception as error:  # no immediate replay after uncertain writes
+            self.stats["errors"] += 1
+            _LOGGER.warning("Indicator reconciliation failed (%s)", type(error).__name__)
+        finally:
+            self._syncing.discard(eid)
+            if eid in self._dirty:
+                self._dirty.remove(eid)
+                self._schedule(eid)
+
+    @callback
+    def _pressed(self, event):
+        eid = event.data.get(EVENT_DATA_SOURCE)
+        if (not isinstance(eid, str) or eid not in self.config
+                or event.data.get("entry_id") != self.entry_id
+                or event.data.get("gateway_id") != self.gateway.unique_id):
+            return
+        cfg = self.config[eid]
+        times = event.data.get(EVENT_DATA_CLICK_TIMES)
+        if (
+            not isinstance(cfg, dict) or cfg.get("mode") != FOLLOW
+            or cfg.get("single_press") is not True or type(times) is not int or times != 1
+            or eid in self._pressing or not self._ready(eid)
+        ):
+            return
+        device = dr.async_get(self.hass).async_get_device(identifiers={(DOMAIN, eid)})
+        if (
+            device is None or self.entry_id not in device.config_entries
+            or device.id != event.data.get("device_id")
+        ):
+            return
+        now = monotonic()
+        if now - self._last_press.get(eid, float("-inf")) < .4:
+            return
+        self._last_press[eid] = now
+        self._pressing.add(eid)
+        self._track(self._act(eid, event.context))
+
+    async def _act(self, eid, context):
+        try:
+            cfg = self.config[eid]
+            state = target_state(self.hass, cfg, for_control=True)
+            if state is None or not self._ready(eid):
+                return
+            # Set an explicit end state rather than individually toggling mixed targets.
+            for domain in ("light", "switch"):
+                current = resolved_targets(self.hass, cfg)
+                if not current or target_state(self.hass, cfg, for_control=True) is None:
+                    return
+                targets = [t for t in current if t.partition(".")[0] == domain]
+                if targets and self._ready(eid) and all(allowed_target(self.hass, t) for t in targets):
+                    await self.hass.services.async_call(
+                        domain, "turn_off" if state else "turn_on", blocking=True,
+                        target={"entity_id": targets}, context=context,
+                    )
+        except Exception as error:
+            _LOGGER.warning("Selected target service failed (%s); not retrying", type(error).__name__)
+        finally:
+            self._pressing.discard(eid)
+
+    async def stop(self):
+        self._stopped = True
+        if self._state_remove:
+            self._state_remove()
+            self._state_remove = None
+        for remove in self._removers:
+            remove()
+        for handle in self._debounce.values():
+            handle.cancel()
+        self._debounce.clear()
+        self._queued_at.clear()
+        self._removers.clear()
+        tasks = list(self._tasks)
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)

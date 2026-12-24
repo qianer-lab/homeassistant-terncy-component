@@ -3,11 +3,13 @@
 import logging
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import Platform
+from homeassistant.const import CONF_TOKEN, CONF_USERNAME, Platform
+from homeassistant.exceptions import ConfigEntryError
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.device_registry import CONNECTION_NETWORK_MAC, DeviceEntry
 
+from .binding import BINDINGS, ENABLE, ButtonBindings
 from .const import (
     CONF_EXPORT_DEVICE_GROUPS,
     CONF_EXPORT_SCENES,
@@ -41,7 +43,9 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up Terncy from a config entry."""
-    _LOGGER.debug("async_setup_entry %s, %s", entry.unique_id, entry.options)
+    _LOGGER.debug("async_setup_entry %s", entry.unique_id)
+    if entry.unique_id and entry.unique_id != entry.data["identifier"]:
+        raise ConfigEntryError("Gateway identifier does not match its existing config entry")
     hass.data.setdefault(DOMAIN, {})
 
     entry.async_on_unload(entry.add_update_listener(entry_update_listener))
@@ -65,6 +69,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
     gateway.start()
+    gateway.button_bindings = ButtonBindings(hass, gateway, entry)
+    gateway.button_bindings.start()
 
     return True
 
@@ -79,6 +85,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     gateway.logger.info("Unload.")
     if unload_ok := await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
+        await gateway.button_bindings.stop()
         await gateway.stop()
         hass.data[DOMAIN].pop(entry.entry_id)
 
@@ -96,10 +103,26 @@ async def async_remove_config_entry_device(
 async def entry_update_listener(hass: HomeAssistant, entry: ConfigEntry):
     # https://developers.home-assistant.io/docs/config_entries_options_flow_handler/#signal-updates
     gateway: TerncyGateway = hass.data[DOMAIN][entry.entry_id]
-    gateway.logger.debug("[%s] Options updated: %s", entry.unique_id, entry.options)
+    gateway.logger.debug("[%s] Entry updated", entry.unique_id)
+    # The legacy client copies credentials at construction. Drop the old
+    # identity/session before reload so queued presses and MQTT RPCs cannot
+    # cross an explicit reauthorization boundary; do not log credential values.
+    # DHCP routing alone is handled in-place by the gateway's discovery path.
+    if (
+        entry.data["identifier"] != gateway.unique_id
+        or entry.data[CONF_USERNAME] != gateway.api.username
+        or entry.data[CONF_TOKEN] != gateway.api.token
+    ):
+        await gateway.button_bindings.stop()
+        await gateway.stop()
+        await hass.config_entries.async_reload(entry.entry_id)
+        return
     if (
         entry.options.get(CONF_EXPORT_DEVICE_GROUPS, True)
         != gateway.export_device_groups
         or entry.options.get(CONF_EXPORT_SCENES, False) != gateway.export_scenes
+        or (entry.options.get(ENABLE) is True) != gateway.button_bindings.enabled
+        or entry.options.get(BINDINGS, {}) != gateway.button_bindings.config
+        or entry.options.get("mqtt_led_cert_sha256", "") != gateway.button_bindings.cert_pin
     ):
         await hass.config_entries.async_reload(entry.entry_id)
