@@ -176,6 +176,31 @@ class GatewayLed:
             return None
         return await self._led.read(eid)
 
+    async def async_poll_button_led(self, eid):
+        """Low-frequency read-only refresh of an opted-in independent key."""
+        channel = self._led
+        if not channel:
+            return None
+        generation = channel.generation
+        epoch = self._led_proof_epoch.get(eid, 0)
+        identity = self._led_models.get(eid)
+
+        # Serialize the fallback read with manual write/readback transactions.
+        # Otherwise a slow, pre-write response can restore an older HA value.
+        async with channel.lock:
+            if (
+                self._led is not channel or generation != channel.generation
+                or self.config_entry.options.get("enable_mqtt_led") is not True
+                or self.button_led_mode(eid) != "independent"
+                or not self.button_led_available(eid)
+                or not self.button_led_supported(eid)
+                or not self.button_led_readable(eid)
+                or self._led_proof_epoch.get(eid, 0) != epoch
+                or self._led_models.get(eid) != identity
+            ):
+                return None
+            return await channel.read(eid)
+
     async def async_set_button_led(self, eid, enabled):
         if (
             not self._led

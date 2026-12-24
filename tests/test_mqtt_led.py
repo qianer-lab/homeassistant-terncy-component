@@ -247,6 +247,25 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         # Absent value alone could also mean one. No relay writes in this test.
         self.assertNotIn("write", b.log)
 
+    async def test_independent_poll_only_reads_and_revokes_queued_work(self):
+        b, _ = await self.go()
+        b.log.clear()
+        b.register = 1
+        self.assertIs(await self.g.async_poll_button_led(EID), True)
+        self.assertIs(self.observed[-1], True)
+        b.register = 0
+        self.assertIs(await self.g.async_poll_button_led(EID), False)
+        self.assertIs(self.observed[-1], False)
+        self.assertEqual(b.log, ["read", "read"])
+
+        async with self.ch.lock:
+            queued = asyncio.create_task(self.g.async_poll_button_led(EID))
+            await asyncio.sleep(.02)
+            self.assertFalse(queued.done())
+            self.g.config_entry.options["button_led_bindings"].clear()
+        self.assertIsNone(await queued)
+        self.assertEqual(b.log, ["read", "read"])
+
     async def test_wrong_hub_topic_and_owned_options(self):
         b, _ = await self.go()
         await b.event(1, "event/another-hub")
