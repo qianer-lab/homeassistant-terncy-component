@@ -68,7 +68,7 @@ class BindingTests(unittest.IsolatedAsyncioTestCase):
                       async_poll_button_led=AsyncMock(return_value=False),
                       async_set_button_led=AsyncMock(return_value=True))
         self.options = {"enable_mqtt_led":True, "button_led_bindings":{"ep4":{
-            "mode":"follow", "gateway_id":"hub-1",
+            "mode":"follow", "gateway_id":"hub-1", "no_native_led_binding_confirmed": True,
             "target_registry_ids":{"light.lamp":"key1","switch.outlet":"key2"}, "single_press":True, "sync_led":True, "aggregate":"any",
             "targets":["light.lamp", "switch.outlet"]}}}
         self.cfg = self.options["button_led_bindings"]["ep4"]
@@ -101,6 +101,22 @@ class BindingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.listeners,{})
         self.gw.async_get_button_led.assert_not_called()
 
+    async def test_unconfirmed_legacy_options_never_control_or_sync(self):
+        for mode in ("independent", "follow"):
+            for flag in (None, False, 1, "true"):
+                with self.subTest(mode=mode, flag=flag):
+                    self.cfg["mode"] = mode
+                    self.cfg.pop(self.b.UNBOUND_CONFIRMED, None)
+                    if flag is not None:
+                        self.cfg[self.b.UNBOUND_CONFIRMED] = flag
+                    manager = self.start()
+                    self.assertEqual(self.listeners, {})
+                    self.assertFalse(manager._ready("ep4"))
+                    await manager._act("ep4", None)
+                    await manager.stop()
+        self.hass.services.async_call.assert_not_called()
+        self.gw.async_set_button_led.assert_not_called()
+
     async def test_factory_does_not_start_polling(self):
         self.cfg["mode"]="factory"
         self.start()
@@ -110,7 +126,7 @@ class BindingTests(unittest.IsolatedAsyncioTestCase):
     async def test_independent_timer_is_read_only_and_scoped(self):
         self.cfg["mode"]="independent"
         self.options["button_led_bindings"]["ep5"]={
-            "mode":"independent","gateway_id":"other-hub"}
+            "mode":"independent","gateway_id":"other-hub","no_native_led_binding_confirmed": True}
         self.start()
         self.assertEqual(set(self.listeners),{"timer"})
         self.gw.async_poll_button_led.assert_not_called()  # gateway probes on connect

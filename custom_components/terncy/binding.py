@@ -16,10 +16,20 @@ from .const import DOMAIN, EVENT_DATA_CLICK_TIMES, EVENT_DATA_SOURCE
 _LOGGER = logging.getLogger(__name__)
 ENABLE = "enable_mqtt_led"
 BINDINGS = "button_led_bindings"
+UNBOUND_CONFIRMED = "no_native_led_binding_confirmed"
 FOLLOW = "follow"
 MODES = ("factory", "independent", FOLLOW)
 DOMAINS = {"light", "switch"}
 RECONCILE_INTERVAL = timedelta(seconds=30)
+
+
+def led_mode(cfg, gateway_id):
+    """The hub does not report native LED feedback ownership; never infer it."""
+    if (isinstance(cfg, dict) and cfg.get(UNBOUND_CONFIRMED) is True
+            and cfg.get("gateway_id") == gateway_id
+            and cfg.get("mode") in ("independent", FOLLOW)):
+        return cfg["mode"]
+    return "factory"
 
 
 def allowed_target(hass, entity_id):
@@ -107,7 +117,7 @@ class ButtonBindings:
             return
         follow = {
             eid: cfg for eid, cfg in self.config.items()
-            if isinstance(cfg, dict) and cfg.get("mode") == FOLLOW
+            if led_mode(cfg, self.gateway.unique_id) == FOLLOW
         }
         clicks = any(cfg.get("single_press") is True for cfg in follow.values())
         if clicks:
@@ -117,8 +127,7 @@ class ButtonBindings:
         self._sync_cfg = {eid: cfg for eid, cfg in follow.items() if cfg.get("sync_led") is True}
         self._independent_cfg = tuple(
             eid for eid, cfg in self.config.items()
-            if isinstance(cfg, dict) and cfg.get("mode") == "independent"
-            and cfg.get("gateway_id") == self.gateway.unique_id
+            if led_mode(cfg, self.gateway.unique_id) == "independent"
         )
         if self._sync_cfg or self._independent_cfg:
             self._removers.append(
@@ -230,7 +239,7 @@ class ButtonBindings:
         return (not self._stopped and self.entry.options.get(ENABLE) is True
                 and self.entry.options.get(BINDINGS, {}).get(eid) == self.config.get(eid)
                 and self.gateway.is_connected and self.gateway.button_led_supported(eid)
-                and self.config[eid].get("gateway_id") == self.gateway.unique_id)
+                and led_mode(self.config.get(eid), self.gateway.unique_id) != "factory")
 
     async def _sync(self, eid, queued_at):
         try:

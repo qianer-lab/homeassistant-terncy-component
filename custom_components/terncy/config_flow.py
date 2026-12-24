@@ -19,7 +19,7 @@ from homeassistant.core import callback
 from homeassistant.data_entry_flow import FlowResult
 from homeassistant.helpers import device_registry as dr, entity_registry as er, selector
 
-from .binding import BINDINGS, ENABLE, FOLLOW, MODES, allowed_target, resolved_targets
+from .binding import BINDINGS, ENABLE, FOLLOW, MODES, UNBOUND_CONFIRMED, allowed_target, resolved_targets
 
 from .const import (
     CONF_EXPORT_DEVICE_GROUPS,
@@ -276,6 +276,8 @@ class OptionsFlowHandler(OptionsFlow):
                 errors["mode"] = "invalid_mode"
             elif mode != "factory" and (gw is None or not gw.button_led_supported(eid)):
                 errors["base"] = "unsupported_button"
+            elif mode != "factory" and user_input.get(UNBOUND_CONFIRMED) is not True:
+                errors[UNBOUND_CONFIRMED] = "check_native_binding"
             elif mode == FOLLOW and (
                 not isinstance(targets, list) or not 1 <= len(targets) <= 32
                 or not all(allowed_target(self.hass, t) for t in targets)
@@ -287,10 +289,10 @@ class OptionsFlowHandler(OptionsFlow):
                 if mode == "factory":
                     bindings.pop(eid, None)
                 elif mode == "independent":
-                    bindings[eid] = {"mode": mode, "gateway_id": gw.unique_id}
+                    bindings[eid] = {"mode": mode, "gateway_id": gw.unique_id, UNBOUND_CONFIRMED: True}
                 else:
                     bindings[eid] = {
-                        "mode": mode, "gateway_id": gw.unique_id,
+                        "mode": mode, "gateway_id": gw.unique_id, UNBOUND_CONFIRMED: True,
                         "targets": list(dict.fromkeys(targets)),
                         "target_registry_ids": {t: er.async_get(self.hass).async_get(t).id for t in targets},
                         "aggregate": user_input.get("aggregate", "any"),
@@ -310,6 +312,8 @@ class OptionsFlowHandler(OptionsFlow):
                 vol.Required("mode", default=values.get("mode", "factory")): selector.SelectSelector(
                     {"options": list(MODES), "translation_key": "led_mode", "mode": "dropdown"}
                 ),
+                # Do not pre-check the user's statement when editing a saved endpoint.
+                vol.Optional(UNBOUND_CONFIRMED, default=(user_input or {}).get(UNBOUND_CONFIRMED) is True): bool,
                 vol.Optional("targets", default=values.get("targets", [])): selector.EntitySelector({
                     "domain": ["light", "switch"], "multiple": True, "exclude_entities": excluded,
                 }),

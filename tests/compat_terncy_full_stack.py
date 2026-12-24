@@ -107,6 +107,7 @@ async def exercise(stack,ctx,pin,original,port):
         edit = await flow.async_step_button({"endpoint":EID})
         entry.options = (await flow.async_step_binding(edit["data_schema"]({
             "mode":"follow","targets":["light.bench"],"single_press":True,"sync_led":True,
+            "no_native_led_binding_confirmed":True,
         })))["data"]
         assert entry.options[BINDINGS][EID]["gateway_id"]==HUB
         assert entry.options["other_option"]=="retain" and not entry.options["export_device_groups"] and entry.options["export_scenes"]

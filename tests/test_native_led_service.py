@@ -46,7 +46,7 @@ class NativeLedServiceTests(unittest.IsolatedAsyncioTestCase):
                 data={"host":"127.0.0.1", "port":port, "identifier":HUB,
                       "username":USER, "token":"synthetic"},
                 options={"enable_mqtt_led":True, "mqtt_led_cert_sha256":pin,
-                         "button_led_bindings":{k:{"gateway_id":HUB,"mode":"independent"} for k in (key1,key2)}},
+                         "button_led_bindings":{k:{"gateway_id":HUB,"mode":"independent","no_native_led_binding_confirmed":True} for k in (key1,key2)}},
                 discovery_keys=MappingProxyType({}), subentries_data=None)
             hass.config_entries._entries[entry.entry_id] = entry
             # The real Core switch component registers switch.turn_on/off.
