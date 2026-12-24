@@ -1,4 +1,4 @@
-"""Real stock terncy 0.4.1 SDK + mixed binary/deflate WSS, no real network."""
+"""Real stock terncy 0.4.2 SDK + mixed binary/deflate WSS, no real network."""
 import asyncio
 import json
 from importlib.metadata import version
@@ -112,7 +112,7 @@ async def scenario(ctx,pin,mode):
                 stop_event()
 
 async def main():
-    assert version("terncy")=="0.4.1"
+    assert version("terncy")=="0.4.2"
     with TemporaryDirectory() as folder:
         ctx,pin=make_cert(folder)
         for mode in ("bad-cert","503","invalid-pin"):
