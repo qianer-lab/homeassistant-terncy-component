@@ -58,10 +58,18 @@ class NativeCoreTests(unittest.IsolatedAsyncioTestCase):
                 "mode":"follow", "targets":["light.external"],
                 "sync_led":True,"single_press":True,
             })
+            for mode in ("follow", "independent"):
+                denied = await flow.async_step_binding({**submitted, "mode": mode})
+                self.assertEqual(denied["type"], FlowResultType.FORM)
+                self.assertEqual(denied["errors"]["no_native_led_binding_confirmed"], "check_native_binding")
+            factory = await flow.async_step_binding({"mode": "factory"})
+            self.assertNotIn(eid, factory["data"][BINDINGS])
+            submitted["no_native_led_binding_confirmed"] = True
             saved = await flow.async_step_binding(submitted)
             self.assertEqual(saved["type"],FlowResultType.CREATE_ENTRY)
             entry.options = saved["data"]
             self.assertEqual(entry.options["preserve"],42)
+            self.assertIs(entry.options[BINDINGS][eid]["no_native_led_binding_confirmed"], True)
             self.assertEqual(entry.options[BINDINGS][eid]["aggregate"],"any")
             coordinator = ButtonBindings(hass,gateway,entry)
             coordinator.start()
@@ -96,7 +104,7 @@ class NativeCoreTests(unittest.IsolatedAsyncioTestCase):
             item = reg.async_get_or_create("light","bench","fixture-1",suggested_object_id="desk")
             hass.states.async_set("light.desk","off")
             entry=NS(entry_id="cfg", options={ENABLE:True,BINDINGS:{"ep4":{
-                "mode":"follow", "gateway_id":"hub1","sync_led":True, "targets":["light.desk"],
+                "mode":"follow", "gateway_id":"hub1", "no_native_led_binding_confirmed":True, "sync_led":True, "targets":["light.desk"],
                 "target_registry_ids":{"light.desk":item.id},
             }}})
             gateway=NS(unique_id="hub1",is_connected=True,button_led_supported=lambda _:True,

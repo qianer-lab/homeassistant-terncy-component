@@ -150,9 +150,10 @@
       },
       "binding": {
         "title": "Binding for {endpoint}",
-        "description": "Factory leaves the LED and targets untouched. Independent is manual LED control. Follow runs only the options you select. Choose safe lighting or switch loads, never an indirect alias for the panel relay. Disable duplicate click automations yourself. The integration does not change the panel's relay or wireless mode.",
+        "description": "Factory is the default: HA neither writes the indicator nor controls targets. HA cannot detect or remove the Terncy app’s LED feedback bindings. If this indicator is bound in the app, or you are unsure, leave it in Factory. Only use Independent or Follow for an unbound indicator. Use safe third-party lights or switches; avoid relay aliases and duplicate click automations.",
         "data": {
           "mode": "Mode",
+          "no_native_led_binding_confirmed": "I checked this button in the Terncy app: its indicator has no device, group, or scene feedback binding.",
           "targets": "Target lights or switches (up to 32)",
           "aggregate": "Group state rule",
           "single_press": "Allow a single press to control targets",
@@ -166,7 +167,8 @@
       "unsupported_button": "No verified independent Attr41 read yet. Verify authenticated gateway and device online. For an unknown family, reload the integration while its physical indicator is on. Select Factory to remove an old binding.",
       "invalid_targets": "Select 1–32 registered non-Terncy lights or switches with stable identities, not groups.",
       "choose_action": "Enable at least one follow option.",
-      "invalid_pin": "Enter 64 hexadecimal characters, optionally colon separated."
+      "invalid_pin": "Enter 64 hexadecimal characters, optionally colon separated.",
+      "check_native_binding": "Confirm that this indicator has no native feedback binding, or choose Factory."
     },
     "abort": {
       "enable_led_first": "Enable the indicator extension in Hub settings, then reopen Configure.",

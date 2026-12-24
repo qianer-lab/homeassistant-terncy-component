@@ -159,7 +159,7 @@ class Tests(unittest.IsolatedAsyncioTestCase):
                 "enable_mqtt_led": True,
                 "mqtt_led_cert_sha256": self.pin,
                 "button_led_bindings": {
-                    EID: {"gateway_id": HUB, "mode": "independent"}
+                    EID: {"gateway_id": HUB, "mode": "independent", "no_native_led_binding_confirmed": True}
                 },
             },
         )
@@ -219,6 +219,25 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(b.log, ["write", "read", "write", "read"])
         self.assertFalse(hasattr(self.api, "set_attribute"))
         self.assertEqual(self.observed[-2:], [True, False])
+
+    async def test_manual_write_requires_current_per_key_native_clearance(self):
+        b, _ = await self.go()
+        b.log.clear()
+        cfg = self.g.config_entry.options["button_led_bindings"][EID]
+        for subst in (None, 1, "true", False):
+            cfg.pop("no_native_led_binding_confirmed", None)
+            if subst is not None:
+                cfg["no_native_led_binding_confirmed"] = subst
+            self.assertEqual(self.g.button_led_mode(EID), "factory")
+            self.assertFalse(await self.g.async_set_button_led(EID, True))
+        cfg["no_native_led_binding_confirmed"] = True
+        async with self.ch.lock:
+            queued = asyncio.create_task(self.g.async_set_button_led(EID, True))
+            await asyncio.sleep(.02)
+            self.assertFalse(queued.done())
+            cfg.pop("no_native_led_binding_confirmed")
+        self.assertFalse(await queued)
+        self.assertNotIn("write", b.log)
 
     async def test_nonzero_ack_or_read_mismatch_not_success(self):
         b, _ = await self.go()
@@ -340,7 +359,7 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("write", b.log)
         self.assertFalse(await g.async_set_button_led(EID, True))
         # User explicitly selects independent control.
-        g.config_entry.options["button_led_bindings"][EID] = {"gateway_id": HUB, "mode": "independent"}
+        g.config_entry.options["button_led_bindings"][EID] = {"gateway_id": HUB, "mode": "independent", "no_native_led_binding_confirmed": True}
         self.assertTrue(await g.async_set_button_led(EID, True))
         self.assertTrue(await g.async_set_button_led(EID, False))
         # Unknown family must show explicit read value, never omitted zero
@@ -379,7 +398,7 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(b.log.count("read"), len(keys))
         self.assertNotIn("write", b.log)
         for eid in keys:
-            g.config_entry.options["button_led_bindings"][eid] = {"gateway_id": HUB, "mode": "independent"}
+            g.config_entry.options["button_led_bindings"][eid] = {"gateway_id": HUB, "mode": "independent", "no_native_led_binding_confirmed": True}
             ent = TerncyButtonLed(g, eid, TerncySwitchDescription(key="button_led",sub_key="button_led"), [])
             ent._attr_available = True
             self.assertEqual(ent.unique_id, eid + "_button_led")

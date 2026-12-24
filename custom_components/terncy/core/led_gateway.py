@@ -3,6 +3,7 @@
 import asyncio
 import re
 
+from ..binding import BINDINGS, ENABLE, led_mode
 from .led_channel import LedChannel
 
 READABLE = {
@@ -48,12 +49,10 @@ class GatewayLed:
         return self._led_caps.get(eid, (False, False))[1]
 
     def button_led_mode(self, eid):
-        cfg = self.config_entry.options.get("button_led_bindings", {}).get(eid, {})
-        return (
-            cfg.get("mode", "factory")
-            if cfg.get("gateway_id") == self.unique_id
-            else "factory"
-        )
+        opts = self.config_entry.options
+        if opts.get(ENABLE) is not True:
+            return "factory"
+        return led_mode(opts.get(BINDINGS, {}).get(eid), self.unique_id)
 
     def button_led_available(self, eid):
         return (
