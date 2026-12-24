@@ -55,7 +55,7 @@ from ..const import (
 from ..hass.add_entities import create_entity, ha_add_entity
 from ..hass.entity import TerncyEntity
 from ..hass.entity_descriptions import TerncyEntityDescription, TerncySwitchDescription
-from .led_gateway import GatewayLed, capability, TerncySwitchDescription
+from .led_gateway import GatewayLed, capability
 from ..hub_monitor import TerncyHubManager
 from ..profiles import PROFILES
 from ..types import (
