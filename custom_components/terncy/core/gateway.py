@@ -106,6 +106,8 @@ class TerncyGateway(GatewayLed):
         self._stopped = False
         self._legacy_task = None
         self._legacy_refresh = None
+        self._name_refresh = None
+        self._name_refresh_pending: set[str] = set()
         self._legacy_route = None
         self._legacy_last_route = None
         self._legacy_wakeup = asyncio.Event()
@@ -207,6 +209,10 @@ class TerncyGateway(GatewayLed):
         if self._legacy_refresh is not None:
             self._legacy_refresh.cancel()
             self._legacy_refresh = None
+        if self._name_refresh is not None:
+            self._name_refresh.cancel()
+            self._name_refresh = None
+        self._name_refresh_pending.clear()
 
     async def _legacy_supervisor(self):
         """Retry on all session endings; never replay actions or run two sockets."""
@@ -462,7 +468,7 @@ class TerncyGateway(GatewayLed):
         for device_data in msg_data:
             if device_data["type"] == "device":
                 svc_list = device_data.get("services", [])
-                self.setup_device(device_data, svc_list)
+                self.setup_device(device_data, svc_list, update_names=False)
             elif device_data["type"] == "token":
                 # do nothing
                 pass
@@ -511,6 +517,11 @@ class TerncyGateway(GatewayLed):
         for item in msg_data:
             if item["type"] == "scene":
                 self.setup_scene(item)
+            elif item["type"] == "device":
+                # An update event may contain only a parent name or an incomplete
+                # service record. Re-read names rather than treating missing fields
+                # as empty or replaying device/LED setup on a partial event.
+                self._queue_name_refresh()
             elif item["type"] == "user":
                 self.logger.debug("type user, ignore.")
             else:
@@ -577,7 +588,72 @@ class TerncyGateway(GatewayLed):
         # noinspection PyTypeChecker
         self.setup_device(device_group_data, [device_group_data])
 
-    def setup_device(self, device_data: PhysicalDeviceData, svc_list: list[SvcData]):
+    @staticmethod
+    def _reported_name(device_data, svc):
+        """Resolve display metadata, never use missing names to reset the registry."""
+        name = svc.get("name")
+        if isinstance(name, str) and name.strip():
+            return name.strip()
+        parent = device_data.get("name")
+        if isinstance(parent, str) and parent.strip():
+            return f"{parent.strip()}-{svc['id'][-2:]}"
+        return None
+
+    def _own_registry_device(self, registry, eid):
+        item = registry.async_get_device(identifiers={(DOMAIN, eid)})
+        if item is not None and getattr(item, "config_entries", ()) == {self.config_entry.entry_id}:
+            return item
+        return None
+
+    def _sync_registry_name(self, registry, eid, name):
+        """Update only integration-owned display name. HA keeps name_by_user."""
+        if name is not None:
+            item = self._own_registry_device(registry, eid)
+            if item is not None and item.name != name:
+                registry.async_update_device(item.id, name=name)
+
+    def _queue_name_refresh(self):
+        session = self.api._connection
+        if not self._same_refresh_session(session):
+            return
+        self._name_refresh_pending.add("device")
+        if self._name_refresh is None or self._name_refresh.done():
+            self._name_refresh = self.async_create_task(self._async_refresh_names(session))
+
+    async def _async_refresh_names(self, session):
+        # Connection refresh owns initial device creation; only names of existing
+        # devices are touched here. Coalesce repeated notifications.
+        # Core can eagerly start entry tasks; yield one tick to collect a burst.
+        await asyncio.sleep(0)
+        initial = self._legacy_refresh
+        if initial is not None and not initial.done():
+            try:
+                await asyncio.shield(initial)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                self.logger.debug("Initial sync failed before name refresh (%s)", type(exc).__name__)
+        while self._name_refresh_pending and self._same_refresh_session(session):
+            self._name_refresh_pending.clear()
+            records = await self._fetch_data("device", session)
+            if not self._same_refresh_session(session):
+                return
+            if records is None:
+                continue
+            registry = dr.async_get(self.hass)
+            for record in records:
+                services = record.get("services")
+                if not isinstance(services, list):
+                    continue
+                for svc in services:
+                    if not isinstance(svc, dict) or not isinstance(svc.get("id"), str):
+                        continue
+                    eid = svc["id"]
+                    device = self.parsed_devices.get(eid)
+                    if device is not None and device.did == record["id"]:
+                        self._sync_registry_name(registry, eid, self._reported_name(record, svc))
+
+    def setup_device(self, device_data: PhysicalDeviceData, svc_list: list[SvcData], *, update_names=True):
         """Got device data, create devices if not exist or update states."""
 
         model = device_data.get("model")
@@ -618,12 +694,7 @@ class TerncyGateway(GatewayLed):
 
         for svc in svc_list:
             eid = svc["id"]
-            name = svc["name"]
-            if not name:  # some name is ""
-                if device_name := device_data.get("name"):
-                    name = f"{device_name}-{eid[-2:]}"  # 'device_name-04'
-                else:
-                    name = eid
+            name = self._reported_name(device_data, svc)
             attributes = svc.get("attributes", [])
 
             caps = capability(
@@ -668,13 +739,17 @@ class TerncyGateway(GatewayLed):
                     ]
                     if len(descriptions) > 0:
                         identifiers = {(DOMAIN, eid)}
+                        stored = device_registry.async_get_device(identifiers=identifiers)
+                        registry_name = name if name is not None else (eid if stored is None else UNDEFINED)
+                        if stored is not None and (not update_names or self._own_registry_device(device_registry, eid) is None):
+                            registry_name = UNDEFINED
                         device_registry.async_get_or_create(
                             config_entry_id=self.config_entry.entry_id,
                             connections={(CONNECTION_ZIGBEE, eid)},
                             identifiers=identifiers,
                             manufacturer=TERNCY_MANU_NAME,
                             model=model,
-                            name=name,
+                            name=registry_name,
                             sw_version=sw_version,
                             hw_version=hw_version,
                             suggested_area=suggested_area,
@@ -692,6 +767,11 @@ class TerncyGateway(GatewayLed):
                     self.logger.debug(
                         "[%s] Unsupported profile:%d %s", eid, profile, attributes
                     )
+
+            # Existing devices keep their entity IDs, manual name and area.
+            # Newly registered devices already have the current name.
+            if update_names:
+                self._sync_registry_name(device_registry, eid, name)
 
             # update states
             device.set_available(online)
