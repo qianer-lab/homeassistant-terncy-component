@@ -72,7 +72,15 @@ class LedChannel:
         self.generation = self.pid = 0
         self.pending = {}
         self.revisions = {}
+        # Writes stay globally serialized. A background read of another
+        # endpoint must not occupy the write queue; per-key locks preserve
+        # read/write ordering for the same physical indicator.
         self.lock = asyncio.Lock()
+        self._endpoint_locks = {}
+        self.poll_slots = asyncio.Semaphore(2)
+
+    def endpoint_lock(self, eid):
+        return self._endpoint_locks.setdefault(eid, asyncio.Lock())
 
     def _drop(self):
         self.ws = None
@@ -250,7 +258,7 @@ class LedChannel:
                 if self.report(eid, value):
                     self.revisions[eid] = self.revisions.get(eid, 0) + 1
 
-    async def _rpc(self, eid, value, *, explicit_read=False):
+    async def _rpc(self, eid, value, *, explicit_read=False, timeout=None):
         ws = self.ws
         gen = self.generation
         if ws is None or ws.closed or len(self.pending) >= 32:
@@ -260,7 +268,7 @@ class LedChannel:
         f = asyncio.get_running_loop().create_future()
         self.pending[corr] = (f, 42 if value is None else 64, explicit_read)
         try:
-            async with asyncio.timeout(LIMIT):
+            async with asyncio.timeout(LIMIT if timeout is None else min(LIMIT, timeout)):
                 await ws.send_bytes(
                     wire.request(
                         corr, self.api.username, self.hub, eid, value, self.pid
@@ -273,10 +281,10 @@ class LedChannel:
         finally:
             self.pending.pop(corr, None)
 
-    async def read(self, eid, *, explicit_read=False):
+    async def read(self, eid, *, explicit_read=False, timeout=None):
         gen = self.generation
         rev = self.revisions.get(eid, 0)
-        v = await self._rpc(eid, None, explicit_read=explicit_read)
+        v = await self._rpc(eid, None, explicit_read=explicit_read, timeout=timeout)
         if (
             v not in (0, 1)
             or gen != self.generation
@@ -289,7 +297,7 @@ class LedChannel:
 
     async def write(self, eid, val, *, eligible=lambda: True):
         gen = self.generation
-        async with self.lock:
+        async with self.lock, self.endpoint_lock(eid):
             ws = self.ws
             if (not eligible() or gen != self.generation or ws is None
                 or await self._rpc(eid, val) != 0):

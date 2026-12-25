@@ -288,6 +288,23 @@ class BindingTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(physical)
         self.hass.services.async_call.assert_not_called()
 
+    async def test_transient_read_failure_retries_before_periodic_tick(self):
+        self.gw.async_get_button_led.side_effect=[None, False]
+        self.start()
+        await asyncio.sleep(.69)
+        self.assertEqual(self.instance.stats["read_failed"],1)
+        self.gw.async_get_button_led.assert_awaited()
+        self.gw.async_set_button_led.assert_awaited_once_with("ep4",True)
+
+    async def test_uncertain_write_rechecks_fast_without_duplicate(self):
+        self.gw.async_get_button_led.side_effect=[False,True]
+        self.gw.async_set_button_led.return_value=False
+        self.start()
+        await asyncio.sleep(.69)
+        self.assertEqual(self.instance.stats["write_failed"],1)
+        self.assertEqual(self.gw.async_get_button_led.await_count,2)
+        self.gw.async_set_button_led.assert_awaited_once_with("ep4",True)
+
     async def test_failed_write_not_confirmed_or_blindly_replayed(self):
         self.gw.async_set_button_led.return_value = False
         self.start()

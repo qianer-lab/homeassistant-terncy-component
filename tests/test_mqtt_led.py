@@ -70,6 +70,7 @@ class Broker:
         self.reject_auth = False
         self.ignore = False
         self.mute = False
+        self.mute_reads = set()
         self.socket = None
 
     async def handler(self, req):
@@ -97,7 +98,7 @@ class Broker:
                 eid = a[1].decode()
                 assert (eid == EID or eid in self.registers) and a[2] == 41 and env[3] == USER.encode()
                 self.log.append("write" if write else "read")
-                if self.mute:
+                if self.mute or (not write and eid in self.mute_reads):
                     continue
                 if write and not self.code and not self.ignore:
                     if eid in self.registers:
@@ -259,12 +260,53 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         b.register = 0
         await b.event(None)
         await self.until(lambda: self.observed[-1] is False and b.log.count("read") > n)
-        self.assertIn(None, self.observed[-2:])
+        self.assertNotIn(None, self.observed[-2:])
         b.register = 1
         await b.event(None)
         await self.until(lambda: self.observed[-1] is True)
         # Absent value alone could also mean one. No relay writes in this test.
         self.assertNotIn("write", b.log)
+
+    async def test_missing_value_failed_read_becomes_unknown_but_not_off(self):
+        b, _ = await self.go()
+        b.register = 1
+        await b.event(1)
+        await self.until(lambda: self.observed[-1] is True)
+        b.mute_reads.add(EID)
+        with patch("custom_components.terncy.core.led_channel.LIMIT", .06):
+            await b.event(None)
+            await asyncio.sleep(.025)
+            self.assertIs(self.observed[-1],True)
+            await self.until(lambda: self.observed[-1] is None)
+        self.assertNotIn("write",b.log)
+        b.mute_reads.clear()
+        b.register = 0
+        self.assertIs(await self.g.async_get_button_led(EID),False)
+        self.assertIs(self.observed[-1], False)
+
+    async def test_slow_unrelated_periodic_read_must_not_delay_led_write(self):
+        b, _ = await self.go()
+        other = EID[:-2] + "03"
+        b.registers[other] = 1
+        self.g._led_caps[other] = (True, True)
+        self.g._led_online.add(other)
+        self.g.config_entry.options["button_led_bindings"][other] = {
+            "gateway_id":HUB,"mode":"independent","no_native_led_binding_confirmed":True,
+        }
+        b.mute_reads.add(other)
+        b.log.clear()
+        with patch("custom_components.terncy.core.led_channel.LIMIT",1.2):
+            poll = asyncio.create_task(self.g.async_poll_button_led(other))
+            await self.until(lambda: b.log.count("read") == 1)
+            self.assertFalse(poll.done())
+            # True means actual ACK + independent readback, not an optimistic value.
+            try:
+                self.assertTrue(await asyncio.wait_for(self.g.async_set_button_led(EID,True),.45))
+                self.assertFalse(poll.done())
+                self.assertEqual(b.register,1)
+                self.assertEqual(b.registers[other],1)
+            finally:
+                await poll
 
     async def test_independent_poll_only_reads_and_revokes_queued_work(self):
         b, _ = await self.go()
@@ -277,7 +319,7 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(self.observed[-1], False)
         self.assertEqual(b.log, ["read", "read"])
 
-        async with self.ch.lock:
+        async with self.ch.endpoint_lock(EID):
             queued = asyncio.create_task(self.g.async_poll_button_led(EID))
             await asyncio.sleep(.02)
             self.assertFalse(queued.done())
@@ -376,6 +418,24 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         await b.event(1)
         await self.until(lambda: g.button_led_supported(EID))
         self.assertTrue(await g.async_set_button_led(EID, False))
+
+    async def test_reconnect_probe_retries_lost_response_without_writes(self):
+        g = self.g
+        g.config_entry.options["button_led_bindings"] = {}
+        g._led_models[EID] = ("fixture-device", "TERNCY-WS10-D4", "10")
+        g._led_caps[EID] = (True, False)
+        b, p = await self.server()
+        b.mute_reads.add(EID)
+        self.addAsyncCleanup(self.ch.stop)
+        with patch("custom_components.terncy.core.led_channel.LIMIT",.06):
+            self.ch.route(HUB,"127.0.0.1",p)
+            await self.until(lambda: b.log.count("read") == 1)
+            await asyncio.sleep(.10)
+            self.assertFalse(g.button_led_supported(EID))
+            b.mute_reads.clear()
+            await self.until(lambda: g.button_led_supported(EID))
+        self.assertGreaterEqual(b.log.count("read"),2)
+        self.assertNotIn("write",b.log)
 
     async def test_all_known_keys_are_independently_writable_after_reads(self):
         g = self.g
