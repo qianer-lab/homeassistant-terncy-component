@@ -85,7 +85,7 @@ class LedChannel:
     def _drop(self):
         self.ws = None
         self.revisions.clear()
-        for f, _, _ in self.pending.values():
+        for f, _, _, _ in self.pending.values():
             if not f.done():
                 f.set_result(None)
         self.pending.clear()
@@ -248,17 +248,26 @@ class LedChannel:
         if topic == "message/" + usr:
             corr, kind, value = wire.result(b[off:])
             if p := self.pending.get(corr):
-                f, expected, explicit_read = p
+                f, expected, explicit_read, model = p
                 if not f.done() and kind in (10, expected):
-                    if explicit_read and kind == 42:
-                        _, _, value = wire.result(b[off:], explicit_read=True)
+                    diagnostics = expected == 42 and model is not None and _LOG.isEnabledFor(logging.DEBUG)
+                    if kind == 42 and (explicit_read or diagnostics):
+                        _, _, strict = wire.result(b[off:], explicit_read=True)
+                        if diagnostics:
+                            category = ("explicit_1" if strict == 1 else "explicit_0" if strict == 0
+                                        else "omitted_zero" if value == 0 else "typed_error_or_invalid")
+                            _LOG.debug("Attr41 diagnostic model=%s kind=42 result=%s", model, category)
+                        if explicit_read:
+                            value = strict
+                    elif diagnostics and kind == 10:
+                        _LOG.debug("Attr41 diagnostic model=%s kind=10 result=error_result", model)
                     f.set_result(value if value in (0, 1) else None)
         elif topic == "event/" + self.hub:
             for eid, value in wire.reports(b[off:]):
                 if self.report(eid, value):
                     self.revisions[eid] = self.revisions.get(eid, 0) + 1
 
-    async def _rpc(self, eid, value, *, explicit_read=False, timeout=None):
+    async def _rpc(self, eid, value, *, explicit_read=False, timeout=None, diagnostic_model=None):
         ws = self.ws
         gen = self.generation
         if ws is None or ws.closed or len(self.pending) >= 32:
@@ -266,7 +275,9 @@ class LedChannel:
         corr = str(uuid.uuid4())
         self.pid = self.pid % 65535 + 1
         f = asyncio.get_running_loop().create_future()
-        self.pending[corr] = (f, 42 if value is None else 64, explicit_read)
+        model = diagnostic_model if (value is None and isinstance(diagnostic_model, str)
+            and re.fullmatch(r"TERNCY-WS[A-Z0-9-]{1,48}", diagnostic_model)) else None
+        self.pending[corr] = (f, 42 if value is None else 64, explicit_read, model)
         try:
             async with asyncio.timeout(LIMIT if timeout is None else min(LIMIT, timeout)):
                 await ws.send_bytes(
@@ -276,15 +287,18 @@ class LedChannel:
                 )
                 v = await f
                 return v if gen == self.generation and ws is self.ws else None
-        except (TimeoutError, OSError, RuntimeError):
+        except (TimeoutError, OSError, RuntimeError) as exc:
+            if model is not None:
+                result = "timeout" if isinstance(exc, TimeoutError) else "transport_error"
+                _LOG.debug("Attr41 diagnostic model=%s kind=none result=%s", model, result)
             return None
         finally:
             self.pending.pop(corr, None)
 
-    async def read(self, eid, *, explicit_read=False, timeout=None):
+    async def read(self, eid, *, explicit_read=False, timeout=None, diagnostic_model=None):
         gen = self.generation
         rev = self.revisions.get(eid, 0)
-        v = await self._rpc(eid, None, explicit_read=explicit_read, timeout=timeout)
+        v = await self._rpc(eid, None, explicit_read=explicit_read, timeout=timeout, diagnostic_model=diagnostic_model)
         if (
             v not in (0, 1)
             or gen != self.generation
