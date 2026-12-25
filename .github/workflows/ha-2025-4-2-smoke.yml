@@ -5,6 +5,7 @@ name: HA 2025.4.2 native compatibility smoke
     branches:
       - candidate/v1.0.60-stock-sdk-led-m1
       - candidate/v1.0.60-stock-sdk-led-m1-name-sync
+      - candidate/v1.0.60-m1-native-blueprint
 permissions:
   contents: read
 jobs:
@@ -49,6 +50,23 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: terncy-v1.0.60-sdk0.4.1-name-sync
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Package native blueprint candidate
+        if: github.ref_name == 'candidate/v1.0.60-m1-native-blueprint'
+        run: |
+          mkdir -p dist
+          git archive --format=zip --prefix=custom_components/terncy/ --output=dist/terncy-v1.0.60-sdk0.4.1-native-blueprint.zip HEAD:custom_components/terncy
+          cp docs/qa/native-led-blueprint.zh.md dist/INSTALL.zh.md
+          cd dist
+          sha256sum terncy-v1.0.60-sdk0.4.1-native-blueprint.zip > SHA256SUMS
+      - name: Upload native blueprint candidate
+        if: github.ref_name == 'candidate/v1.0.60-m1-native-blueprint'
+        uses: actions/upload-artifact@v4
+        with:
+          name: terncy-v1.0.60-sdk0.4.1-native-blueprint
           path: dist/
           if-no-files-found: error
           retention-days: 7

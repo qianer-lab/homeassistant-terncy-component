@@ -115,6 +115,9 @@
     "button": {
       "button_led_cancel": {
         "name": "取消本地指示灯绑定"
+      },
+      "button_led_enable": {
+        "name": "设为 HA 指示灯（确认无原厂绑定）"
       }
     }
   },
@@ -124,8 +127,10 @@
         "title": "小燕设置",
         "menu_options": {
           "settings": "网关设置",
-          "button": "面板按键与指示灯绑定",
-          "certificate": "MQTT 证书信任设置"
+          "button": "旧版按键联动（待迁移）",
+          "certificate": "MQTT 证书信任设置",
+          "migrate_bindings": "迁移现有 HA 绑定到自动化",
+          "rollback_bindings": "恢复迁移前的 HA 绑定"
         }
       },
       "settings": {
@@ -195,6 +200,20 @@
           "mqtt_led_cert_sha256": "已核验 SHA-256 指纹",
           "confirm_trust": "我已独立核验该指纹"
         }
+      },
+      "migrate_bindings": {
+        "title": "迁移 LED 绑定",
+        "description": "将 {count} 条 HA 联动迁移到原生自动化。原厂绑定不变，保留本地备份。请勿同时在其他窗口编辑自动化。",
+        "data": {
+          "confirm_migration": "迁移现有绑定"
+        }
+      },
+      "rollback_bindings": {
+        "title": "恢复旧绑定",
+        "description": "停用 {count} 条本次迁移的自动化，并恢复旧 HA 联动。不会删除自动化或改变小燕原厂绑定。",
+        "data": {
+          "confirm_migration": "确认恢复"
+        }
       }
     },
     "error": {
@@ -206,7 +225,8 @@
       "check_native_binding": "请先核实此键无原厂指示灯反馈绑定并勾选确认；已绑定或不确定请选原厂。",
       "certificate_inspect_required": "请明确选择读取证书。",
       "certificate_inspect_failed": "读取失败、超时或证书有效期无效；检查已保存的网关地址。未改变信任设置。",
-      "certificate_verification_required": "必须独立核验并明确确认。"
+      "certificate_verification_required": "必须独立核验并明确确认。",
+      "confirm_migration_required": "请确认迁移"
     },
     "abort": {
       "enable_led_first": "先在网关设置中启用本地指示灯扩展，然后重新打开配置。",
@@ -214,7 +234,11 @@
       "no_supported_buttons": "没有发现已验证可写的按键端点。",
       "certificate_route_invalid": "已配置网关身份或 IP/端口不合法，不能自动寻找其他主机。",
       "certificate_review_required": "需先重新读取并核验公开证书。",
-      "certificate_review_changed": "证书、已配置地址或信任设置已变化（或第二次读取失败），未保存。请重新核验。"
+      "certificate_review_changed": "证书、已配置地址或信任设置已变化（或第二次读取失败），未保存。请重新核验。",
+      "no_follow_bindings": "没有需要迁移的 HA 联动绑定。",
+      "binding_migration_failed": "迁移未完成，旧绑定仍有效。请检查指示灯实体、自动化和日志后重试。",
+      "no_migrated_bindings": "没有可恢复的绑定。",
+      "binding_rollback_failed": "恢复未完成，请检查迁移自动化和日志。"
     }
   },
   "selector": {

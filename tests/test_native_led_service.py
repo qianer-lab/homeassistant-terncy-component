@@ -108,7 +108,9 @@ class NativeLedServiceTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(hass.states.get(mode_id).state,"follow")
                 self.assertEqual(hass.states.get(targets_id).state,"Fixture target")
                 self.assertIsNone(registry.async_get_entity_id("switch","terncy",key3+"_button_led"))
-                self.assertIsNone(registry.async_get_entity_id("switch","terncy",key4+"_button_led"))
+                dormant = registry.async_get_entity_id("switch","terncy",key4+"_button_led")
+                self.assertIsNotNone(dormant)
+                self.assertEqual(hass.states.get(dormant).state, "unavailable")
                 self.assertIsNone(registry.async_get_entity_id("binary_sensor","terncy",unsupported+"_button_led_status"))
                 original_count=len(platforms[0].entities)
                 self.assertEqual(len(set(led_ids.values())),2)
@@ -125,6 +127,17 @@ class NativeLedServiceTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(hass.states.get(status_ids[k]).state,"off")
                     self.assertEqual(hass.states.get(relay_ids[k]).state,"off")
                 before=broker.log.count("write")
+                # Explicit device-page assignment never sends a physical write.
+                enable=registry.async_get_entity_id("button","terncy",key3+"_button_led_enable")
+                self.assertIsNotNone(enable)
+                await hass.services.async_call("button","press",{"entity_id":enable},blocking=True)
+                self.assertEqual(entry.options["button_led_bindings"][key3]["mode"],"independent")
+                self.assertEqual(broker.log.count("write"),before)
+                # Restore fixture's original mode before checking factory behavior.
+                current=dict(entry.options["button_led_bindings"])
+                current.pop(key3)
+                hass.config_entries.async_update_entry(entry,options={**entry.options,"button_led_bindings":current})
+                gw._led_state_update(key3,gw._led_state.get(key3))
                 # Factory and follow are visible/read-only. Unknown is not OFF.
                 gw._led_state_update(key3,None)
                 self.assertEqual(hass.states.get(status_ids[key3]).state,"unavailable")

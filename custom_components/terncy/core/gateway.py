@@ -668,11 +668,15 @@ class TerncyGateway(GatewayLed):
             TerncySensorDescription(key="button_led_targets", sub_key="button_led_targets",
                 translation_key="button_led_targets", icon="mdi:link-variant", entity_category=EntityCategory.DIAGNOSTIC),
         ]
+        if self.button_led_mode(eid) == "factory":
+            descriptions.append(TerncyEntityDescription(PLATFORM=Platform.BUTTON,
+                key="button_led_enable", sub_key="button_led_enable",
+                translation_key="button_led_enable", icon="mdi:link-variant", entity_category=EntityCategory.CONFIG))
         if self.button_led_mode(eid) != "factory":
             descriptions.append(TerncyEntityDescription(PLATFORM=Platform.BUTTON,
                 key="button_led_cancel", sub_key="button_led_cancel",
                 translation_key="button_led_cancel", icon="mdi:link-variant-off", entity_category=EntityCategory.CONFIG))
-        if self.button_led_mode(eid) == "independent":
+        if self.button_led_mode(eid) in ("independent", "follow"):
             descriptions.append(TerncySwitchDescription(key="button_led", sub_key="button_led",
                 name="Button indicator", icon="mdi:led-on", value_attr="terncyButtonLed"))
         entities = self._led_entities.setdefault(eid, {})

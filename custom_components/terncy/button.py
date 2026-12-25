@@ -1,7 +1,7 @@
 """Native, local-only removal of an explicitly authorized HA LED binding."""
 from homeassistant.components.button import ButtonEntity
 from homeassistant.exceptions import HomeAssistantError
-from .binding import BINDINGS, led_mode
+from .binding import BINDINGS, ENABLE, UNBOUND_CONFIRMED, led_mode
 from .hass.entity import TerncyEntity
 
 async def async_setup_entry(hass, entry, async_add_entities):
@@ -34,3 +34,43 @@ class TerncyLedCancel(TerncyEntity, ButtonEntity):
         self.gateway._led_state_update(self.eid, self.gateway._led_state.get(self.eid))
 
 TerncyEntity.NEW["button.key.button_led_cancel"] = TerncyLedCancel
+
+
+class TerncyLedEnable(TerncyEntity, ButtonEntity):
+    """The device-page action explicitly assigns a free indicator to HA."""
+
+    @property
+    def available(self):
+        entry = self.gateway.config_entry
+        old = entry.options.get(BINDINGS, {}).get(self.eid)
+        return (entry.options.get(ENABLE) is True
+                and (old is None or (isinstance(old, dict) and old.get("mode") == "factory"))
+                and self.gateway.button_led_mode(self.eid) == "factory"
+                and self.gateway.button_led_supported(self.eid)
+                and self.gateway.button_led_available(self.eid))
+
+    def update_state(self, attrs):
+        if self.hass:
+            self.async_write_ha_state()
+
+    async def async_added_to_hass(self):
+        self.async_on_remove(self.gateway.add_led_listener(self.eid, self.update_state))
+
+    async def async_press(self):
+        entry = self.gateway.config_entry
+        if (not self.available
+                or self.hass.config_entries.async_get_entry(entry.entry_id) is not entry):
+            raise HomeAssistantError("Indicator cannot be assigned to HA")
+        opts = dict(entry.options)
+        bindings = dict(opts.get(BINDINGS, {}))
+        bindings[self.eid] = {
+            "mode":"independent", "gateway_id":self.gateway.unique_id,
+            UNBOUND_CONFIRMED:True,
+        }
+        # This explicit device configuration action only changes HA ownership,
+        # never a gateway-native binding and never a physical LED or relay.
+        self.hass.config_entries.async_update_entry(entry, options={**opts, BINDINGS:bindings})
+        self.gateway._led_state_update(self.eid, self.gateway._led_state.get(self.eid))
+
+
+TerncyEntity.NEW["button.key.button_led_enable"] = TerncyLedEnable

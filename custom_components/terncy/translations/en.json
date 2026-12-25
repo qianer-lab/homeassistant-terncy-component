@@ -140,6 +140,9 @@
     "button": {
       "button_led_cancel": {
         "name": "Cancel local indicator binding"
+      },
+      "button_led_enable": {
+        "name": "Assign to HA (confirm no factory binding)"
       }
     }
   },
@@ -149,8 +152,10 @@
         "title": "Terncy settings",
         "menu_options": {
           "settings": "Hub settings",
-          "button": "Panel button and indicator bindings",
-          "certificate": "MQTT certificate trust"
+          "button": "Legacy button bindings (pre-migration)",
+          "certificate": "MQTT certificate trust",
+          "migrate_bindings": "Migrate existing HA bindings to automations",
+          "rollback_bindings": "Restore pre-migration HA bindings"
         }
       },
       "settings": {
@@ -220,6 +225,20 @@
           "mqtt_led_cert_sha256": "Verified SHA-256 fingerprint",
           "confirm_trust": "I independently verified this fingerprint"
         }
+      },
+      "migrate_bindings": {
+        "title": "Migrate LED bindings",
+        "description": "Migrate {count} HA bindings to native automations, keeping a local backup. Factory assignments are unchanged. Do not edit automations in another window.",
+        "data": {
+          "confirm_migration": "Migrate existing bindings"
+        }
+      },
+      "rollback_bindings": {
+        "title": "Restore old bindings",
+        "description": "Disable {count} migrated automations and restore old HA bindings. No automation is deleted and factory assignments are unchanged.",
+        "data": {
+          "confirm_migration": "Confirm restore"
+        }
       }
     },
     "error": {
@@ -231,7 +250,8 @@
       "check_native_binding": "Confirm that this indicator has no native feedback binding, or choose Factory.",
       "certificate_inspect_required": "Explicitly choose to inspect the certificate.",
       "certificate_inspect_failed": "Inspection failed, timed out or certificate validity failed. Check the saved gateway route; trust was not changed.",
-      "certificate_verification_required": "Independent verification and explicit confirmation are required."
+      "certificate_verification_required": "Independent verification and explicit confirmation are required.",
+      "confirm_migration_required": "Confirm migration"
     },
     "abort": {
       "enable_led_first": "Enable the indicator extension in Hub settings, then reopen Configure.",
@@ -239,7 +259,11 @@
       "no_supported_buttons": "No verified writable button endpoints found.",
       "certificate_route_invalid": "The configured gateway identity/IP/port is invalid; no alternate host is searched.",
       "certificate_review_required": "Inspect and verify the public certificate first.",
-      "certificate_review_changed": "The certificate, saved route or prior trust changed (or re-inspection failed). Nothing saved; verify again."
+      "certificate_review_changed": "The certificate, saved route or prior trust changed (or re-inspection failed). Nothing saved; verify again.",
+      "no_follow_bindings": "No HA follow bindings to migrate.",
+      "binding_migration_failed": "Migration not completed; old bindings remain active. Check indicator entities, automations and logs before retrying.",
+      "no_migrated_bindings": "No migrated bindings to restore.",
+      "binding_rollback_failed": "Restore incomplete; check the migrated automations and logs."
     }
   },
   "selector": {
