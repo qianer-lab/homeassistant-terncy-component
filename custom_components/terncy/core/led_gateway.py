@@ -245,7 +245,8 @@ class GatewayLed:
                         return
                     explicit = identity is None or self._led_explicit_read(eid)
                     # A new session needs a live typed read even with history.
-                    value = await self._led.read(eid, explicit_read=explicit, timeout=2)
+                    value = await self._led.read(eid, explicit_read=explicit, timeout=2,
+                        diagnostic_model=identity[1] if identity else None)
                 if type(value) is bool and eligible():
                     if explicit:
                         self._led_proofs.remember_explicit(eid, identity)
@@ -353,7 +354,9 @@ class GatewayLed:
                     or self._led_proof_epoch.get(eid, 0) != epoch
                     or not self.button_led_available(eid) or not self.button_led_readable(eid)):
                 return None
-            return await channel.read(eid, explicit_read=self._led_explicit_read(eid), timeout=timeout)
+            identity = self._led_models.get(eid)
+            return await channel.read(eid, explicit_read=self._led_explicit_read(eid), timeout=timeout,
+                diagnostic_model=identity[1] if identity else None)
 
     async def async_poll_button_led(self, eid, *, status_only=False):
         """Read-only refresh; status observation is never write authority."""
@@ -380,7 +383,8 @@ class GatewayLed:
                 or self._led_models.get(eid) != identity
             ):
                 return None
-            return await channel.read(eid, explicit_read=self._led_explicit_read(eid), timeout=2)
+            return await channel.read(eid, explicit_read=self._led_explicit_read(eid), timeout=2,
+                diagnostic_model=identity[1] if identity else None)
 
     async def async_set_button_led(self, eid, enabled):
         if (
