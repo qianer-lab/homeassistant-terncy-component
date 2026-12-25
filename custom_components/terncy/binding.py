@@ -106,6 +106,9 @@ class ButtonBindings:
         self._pressing = set()
         self._last_press = {}
         self._queued_at = {}
+        self._queued_source = {}
+        self._last_actual = {}
+        self._last_desired = {}
         self._retry_handles = {}
         self._retry_budget = {}
         self._write_budget = {}
@@ -138,6 +141,7 @@ class ButtonBindings:
         if self._sync_cfg:
             self._removers.extend((
                 self.hass.bus.async_listen(f"{DOMAIN}_led_ready", self._gateway_ready),
+                self.hass.bus.async_listen(f"{DOMAIN}_led_push", self._led_push),
                 self.hass.bus.async_listen(er.EVENT_ENTITY_REGISTRY_UPDATED, self._registry_changed),
             ))
             self._refresh_targets()
@@ -180,9 +184,26 @@ class ButtonBindings:
             self._reconcile(None)
 
     @callback
+    def _led_push(self, event):
+        # A late physical observation may contradict a previous no-op read.
+        # Never write from the push: schedule a fresh verified read, retaining
+        # the same correction budget and exact HA binding ownership.
+        if (event.data.get("entry_id") != self.entry_id
+                or event.data.get("gateway_id") != self.gateway.unique_id):
+            return
+        eid = event.data.get("endpoint")
+        cfg = self._sync_cfg.get(eid)
+        actual = event.data.get("on")
+        if cfg is None or type(actual) is not bool or not self._ready(eid):
+            return
+        desired = target_state(self.hass, cfg)
+        if desired is not None and actual != (desired ^ (cfg.get("invert_led") is True)):
+            self._schedule(eid, "push_mismatch")
+
+    @callback
     def _changed(self, event):
         for eid in self._by_target.get(event.data.get("entity_id"), ()):
-            self._schedule(eid)
+            self._schedule(eid, "state")
 
     @callback
     def _tick(self, now):
@@ -209,13 +230,29 @@ class ButtonBindings:
         # A periodic verified read also catches short reconnects or a changed LED
         # after startup, without writing unchanged state. No light service here.
         for eid in self._sync_cfg:
-            self._schedule(eid)
+            self._schedule(eid, "reconcile")
 
     @callback
-    def _schedule(self, eid):
+    def _schedule(self, eid, source="retry"):
         if retry := self._retry_handles.pop(eid, None):
             retry.cancel()
-        if self._stopped or eid in self._debounce:
+        if self._stopped:
+            return
+        # Record meaningful target transitions even while another read/write
+        # is in-flight. A target state cycle must reset the correction budget.
+        cfg = self._sync_cfg.get(eid)
+        desired = target_state(self.hass, cfg) if cfg is not None else None
+        if desired is not None:
+            desired ^= cfg.get("invert_led") is True
+            prior = self._last_desired.get(eid)
+            if prior is not None and prior != desired:
+                self._write_budget.pop(eid, None)
+                self._retry_budget.pop(eid, None)
+            self._last_desired[eid] = desired
+        _LOGGER.debug("LED sync scheduled source=%s desired=%s ready=%s", source, desired, self._ready(eid))
+        if source == "state" or eid not in self._queued_source:
+            self._queued_source[eid] = source
+        if eid in self._debounce:
             return
         self._queued_at.setdefault(eid, monotonic())
         self._debounce[eid] = self.hass.loop.call_later(.075, self._launch_sync, eid)
@@ -229,7 +266,7 @@ class ButtonBindings:
             self._dirty.add(eid)
             return
         self._syncing.add(eid)
-        self._track(self._sync(eid, self._queued_at.pop(eid)))
+        self._track(self._sync(eid, self._queued_at.pop(eid), self._queued_source.pop(eid, "retry")))
 
     def _track(self, coro):
         task = self.hass.async_create_task(coro)
@@ -262,12 +299,18 @@ class ButtonBindings:
         self._retry_budget[eid] = (desired, count + 1)
         self._retry_handles[eid] = self.hass.loop.call_later((.4, 1.0)[count], self._schedule, eid)
 
-    async def _sync(self, eid, queued_at):
+    async def _sync(self, eid, queued_at, source="retry"):
         try:
             cfg = self.config[eid]
             if not self._ready(eid) or target_state(self.hass, cfg) is None:
+                _LOGGER.debug("LED sync skipped source=%s ready=%s desired=%s", source,
+                              self._ready(eid), target_state(self.hass, cfg))
                 return
+            read_start = monotonic()
             actual = await self.gateway.async_get_button_led(eid)
+            _LOGGER.debug("LED sync read source=%s actual=%s read_ms=%d queue_ms=%d", source,
+                          actual, round((monotonic() - read_start) * 1000),
+                          round((read_start - queued_at) * 1000))
             desired = target_state(self.hass, cfg)  # may have changed while awaiting MQTT
             if actual is None:
                 self.stats["read_failed"] += 1
@@ -277,6 +320,9 @@ class ButtonBindings:
             if not self._ready(eid) or desired is None:
                 return
             desired ^= cfg.get("invert_led") is True
+            previous_actual = self._last_actual.get(eid)
+            self._last_actual[eid] = actual
+            _LOGGER.debug("LED sync decision source=%s desired=%s actual=%s", source, desired, actual)
             # Follow is authoritative on HA target transitions, never on LED push.
             # Avoid fighting another controller forever: at most three corrective
             # writes for an unchanged requested state. A changed HA state or an
@@ -296,6 +342,7 @@ class ButtonBindings:
                 # True means MQTT ACK plus a matching independent readback.
                 if await self.gateway.async_set_button_led(eid, desired) is True:
                     elapsed_ms = round((monotonic() - queued_at) * 1000)
+                    self._last_actual[eid] = desired
                     self.stats["confirmed"] += 1
                     self._retry_budget.pop(eid, None)
                     self.stats["last_confirmed_ms"] = elapsed_ms
@@ -306,6 +353,11 @@ class ButtonBindings:
                     self._retry_sync(eid, cfg)
             else:
                 self._retry_budget.pop(eid, None)
+                # A transition immediately after a contrary confirmed state
+                # can see a stale matching read. Verify once more without a
+                # write or changing the periodic reconciliation interval.
+                if source == "state" and previous_actual is not None and previous_actual != desired:
+                    self._retry_sync(eid, cfg)
         except Exception as error:  # no immediate replay after uncertain writes
             self.stats["errors"] += 1
             _LOGGER.warning("Indicator reconciliation failed (%s)", type(error).__name__)
@@ -313,7 +365,7 @@ class ButtonBindings:
             self._syncing.discard(eid)
             if eid in self._dirty:
                 self._dirty.remove(eid)
-                self._schedule(eid)
+                self._schedule(eid, "dirty")
 
     @callback
     def _pressed(self, event):
@@ -380,6 +432,9 @@ class ButtonBindings:
         self._retry_handles.clear()
         self._retry_budget.clear()
         self._queued_at.clear()
+        self._queued_source.clear()
+        self._last_actual.clear()
+        self._last_desired.clear()
         self._removers.clear()
         tasks = list(self._tasks)
         for task in tasks:

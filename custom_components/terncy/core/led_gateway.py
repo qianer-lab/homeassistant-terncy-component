@@ -274,12 +274,17 @@ class GatewayLed:
         task.add_done_callback(lambda done: self._led_probes.pop(eid, None)
             if self._led_probes.get(eid) is done else None)
 
-    def _on_led_report(self, eid, value):
+    def _on_led_report(self, eid, value, *, push=False):
         if not self.button_led_readable(eid) or not self.button_led_available(eid):
             return False
         if type(value) is bool:
             self._led_uncertain.discard(eid)
             self._led_state_update(eid, value)
+            if push and self.button_led_mode(eid) == "follow" and self.button_led_supported(eid):
+                self.hass.bus.async_fire("terncy_led_push", {
+                    "entry_id": self.config_entry.entry_id, "gateway_id": self.unique_id,
+                    "endpoint": eid, "on": value,
+                })
             if not self.button_led_supported(eid):
                 self._led_probe(eid, urgent=True)
             return True

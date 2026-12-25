@@ -264,7 +264,7 @@ class LedChannel:
                     f.set_result(value if value in (0, 1) else None)
         elif topic == "event/" + self.hub:
             for eid, value in wire.reports(b[off:]):
-                if self.report(eid, value):
+                if self.report(eid, value, push=True):
                     self.revisions[eid] = self.revisions.get(eid, 0) + 1
 
     async def _rpc(self, eid, value, *, explicit_read=False, timeout=None, diagnostic_model=None):
@@ -311,7 +311,7 @@ class LedChannel:
 
     async def write(self, eid, val, *, eligible=lambda: True):
         gen = self.generation
-        async with self.lock, self.endpoint_lock(eid):
+        async with self.endpoint_lock(eid), self.lock:
             ws = self.ws
             if (not eligible() or gen != self.generation or ws is None
                 or await self._rpc(eid, val) != 0):

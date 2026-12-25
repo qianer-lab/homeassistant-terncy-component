@@ -392,3 +392,25 @@ class BindingTests(unittest.IsolatedAsyncioTestCase):
         self.listeners["state"](_NS(data={"entity_id":"light.lamp"}))
         await asyncio.sleep(.12)
         self.assertEqual(self.gw.async_set_button_led.await_count,4)
+
+
+    async def test_transition_matching_stale_read_rechecks_before_periodic_tick(self):
+        # Initial target ON confirmed; OFF event gets a misleading matching
+        # zero from the hub while the physical register remains ON.
+        self.gw.async_get_button_led.side_effect = [False, False, True]
+        self.start()
+        await asyncio.sleep(.16)
+        self.state("light.lamp", "off")
+        self.listeners["state"](_NS(data={"entity_id":"light.lamp"}))
+        await asyncio.sleep(.70)
+        self.assertEqual([c.args[1] for c in self.gw.async_set_button_led.await_args_list], [True,False])
+
+    async def test_late_explicit_push_after_matching_noop_read_reconciles_by_read(self):
+        self.state("light.lamp", "off")
+        self.gw.async_get_button_led.side_effect = [False, True]
+        self.start()
+        await asyncio.sleep(.16)
+        self.listeners["terncy_led_push"](_NS(data={"entry_id":"entry1", "gateway_id":"hub-1", "endpoint":"ep4", "on":True}))
+        await asyncio.sleep(.16)
+        self.gw.async_set_button_led.assert_awaited_once_with("ep4", False)
+        self.assertEqual(self.gw.async_get_button_led.await_count, 2)
