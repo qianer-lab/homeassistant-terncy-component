@@ -11,3 +11,14 @@
 安装：备份当前 /config/custom_components/terncy（备份放在其他目录），ZIP 解压到 /config 后应是 /config/custom_components/terncy/manifest.json。保持所选版本 manifest 中 SDK 依赖。重启 HA，打开配置页等待-刷新；不反复重载。
 
 实机核验：先等待一次完整在线探测，记录已确认/在线 pending/离线数。测试已经证明支持且当前已熄灭的按键重载后是否恢复，长亮 45–60 秒后关闭，以及原有自动化、状态和小燕原厂控制。若未知型号 OFF 时 pending，请留意正常点亮时是否取得一次明确值，随后无需再次点亮就能重载验证。不要把某个按键读成功泛化为全部型号或同面板其他按键支持。软件测试的 TLS 模拟网关及真实 Core 本地 Store 验证（含 WS04-D2 两键熄灭、重连、错误和零值区分），不等于物理设备验收。
+
+## 本地只读诊断
+HA 开发者工具 → 操作/服务 → logger.set_level，数据填：
+```yaml
+custom_components.terncy.core.led_channel: debug
+```
+等待后台探测/正常使用时的读取；不必拆除原厂绑定，不另建 MQTT 连接。然后在 HA 主机：
+```bash
+docker logs --since 5m homeassistant 2>&1 | grep -F 'Attr41 diagnostic' | tail -n 60
+```
+只输出合法通用型号、匹配的响应 kind 和分类：explicit_1、explicit_0、omitted_zero、typed_error_or_invalid、error_result、timeout 或 transport_error。无端点ID、家庭名称、IP、token、原始报文。日志为只读诊断，不发写入。完成后将上述 logger 改为 warning。

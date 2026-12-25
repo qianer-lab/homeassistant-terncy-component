@@ -511,6 +511,27 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(g._led_state[k] is False for k in keys))
         self.assertNotIn("write",b.log)
 
+    async def test_sanitized_model_diagnostic_distinguishes_explicit_omitted_error(self):
+        g=self.g
+        b,_=await self.go()
+        g._led_models[EID]=("fixture-device","TERNCY-WS04-D2","1")
+        with self.assertLogs("custom_components.terncy.core.led_channel",level="DEBUG") as lines:
+            b.register=1
+            self.assertIs(await g.async_get_button_led(EID),True)
+            b.register=0
+            self.assertIs(await g.async_get_button_led(EID),False)
+            b.read_code=41
+            self.assertIsNone(await g.async_get_button_led(EID))
+            b.mute_reads.add(EID)
+            self.assertIsNone(await g.async_get_button_led(EID,timeout=.05))
+        joined="\n".join(lines.output)
+        for result in ("kind=42 result=explicit_1","kind=42 result=omitted_zero",
+                       "kind=42 result=typed_error_or_invalid","kind=none result=timeout"):
+            self.assertIn("model=TERNCY-WS04-D2 "+result,joined)
+        for private in (HUB,EID,USER,self.api.token,"fixture-device"):
+            self.assertNotIn(private,joined)
+        self.assertNotIn("write",b.log)
+
     async def test_bulk_probe_prioritizes_bound_key_and_excludes_offline(self):
         g = self.g
         g._led_caps.clear()
