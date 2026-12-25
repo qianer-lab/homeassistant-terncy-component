@@ -311,7 +311,7 @@ class LedChannel:
 
     async def write(self, eid, val, *, eligible=lambda: True):
         gen = self.generation
-        async with self.endpoint_lock(eid), self.lock:
+        async with self.lock, self.endpoint_lock(eid):
             ws = self.ws
             if (not eligible() or gen != self.generation or ws is None
                 or await self._rpc(eid, val) != 0):

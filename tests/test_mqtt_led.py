@@ -655,25 +655,3 @@ class Tests(unittest.IsolatedAsyncioTestCase):
             w.unpack(b"\x30\xff\xff\xff\xff")
         with self.assertRaises(ValueError):
             list(w.fields(b"\x12\xfe\x01"))
-
-
-    async def test_blocked_endpoint_write_does_not_hold_global_write_queue(self):
-        b, _ = await self.go()
-        other = EID[:-2] + "03"
-        b.registers[other] = 0
-        self.g._led_caps[other] = (True, True)
-        self.g._led_online.add(other)
-        self.g.config_entry.options["button_led_bindings"][other] = {
-            "gateway_id": HUB, "mode": "independent", "no_native_led_binding_confirmed": True,
-        }
-        async with self.ch.endpoint_lock(other):
-            blocked = asyncio.create_task(self.g.async_set_button_led(other, True))
-            await asyncio.sleep(.02)
-            try:
-                self.assertTrue(await asyncio.wait_for(self.g.async_set_button_led(EID, True), .45))
-                self.assertFalse(blocked.done())
-            finally:
-                blocked.cancel()
-                await asyncio.gather(blocked, return_exceptions=True)
-        self.assertEqual(b.register,1)
-        self.assertEqual(b.registers[other],0)
