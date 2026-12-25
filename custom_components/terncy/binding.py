@@ -106,6 +106,8 @@ class ButtonBindings:
         self._pressing = set()
         self._last_press = {}
         self._queued_at = {}
+        self._retry_handles = {}
+        self._retry_budget = {}
         self._write_budget = {}
         self._independent_poll_task = None
         self.stats = {"confirmed": 0, "read_failed": 0, "write_failed": 0,
@@ -211,6 +213,8 @@ class ButtonBindings:
 
     @callback
     def _schedule(self, eid):
+        if retry := self._retry_handles.pop(eid, None):
+            retry.cancel()
         if self._stopped or eid in self._debounce:
             return
         self._queued_at.setdefault(eid, monotonic())
@@ -241,6 +245,23 @@ class ButtonBindings:
                 and self.gateway.is_connected and self.gateway.button_led_supported(eid)
                 and led_mode(self.config.get(eid), self.gateway.unique_id) != "factory")
 
+    @callback
+    def _retry_sync(self, eid, cfg):
+        # A transient missing/read-raced reply must not wait for the next 30s
+        # reconciliation. Retry through the ordinary verified READ path, never
+        # directly replay a possibly successful write.
+        desired = target_state(self.hass, cfg)
+        if desired is None or not self._ready(eid) or eid in self._retry_handles:
+            return
+        desired ^= cfg.get("invert_led") is True
+        last, count = self._retry_budget.get(eid, (None, 0))
+        if last != desired:
+            count = 0
+        if count >= 2:
+            return
+        self._retry_budget[eid] = (desired, count + 1)
+        self._retry_handles[eid] = self.hass.loop.call_later((.4, 1.0)[count], self._schedule, eid)
+
     async def _sync(self, eid, queued_at):
         try:
             cfg = self.config[eid]
@@ -250,7 +271,8 @@ class ButtonBindings:
             desired = target_state(self.hass, cfg)  # may have changed while awaiting MQTT
             if actual is None:
                 self.stats["read_failed"] += 1
-                _LOGGER.debug("Button indicator read unavailable; deferring reconciliation")
+                _LOGGER.debug("Button indicator read unavailable; retrying verified read")
+                self._retry_sync(eid, cfg)
                 return
             if not self._ready(eid) or desired is None:
                 return
@@ -275,11 +297,15 @@ class ButtonBindings:
                 if await self.gateway.async_set_button_led(eid, desired) is True:
                     elapsed_ms = round((monotonic() - queued_at) * 1000)
                     self.stats["confirmed"] += 1
+                    self._retry_budget.pop(eid, None)
                     self.stats["last_confirmed_ms"] = elapsed_ms
                     _LOGGER.debug("Button LED confirmed after %d ms (queue, write and verification)", elapsed_ms)
                 else:
                     self.stats["write_failed"] += 1
-                    _LOGGER.debug("Button LED not confirmed; later reconciliation will read first")
+                    _LOGGER.debug("Button LED not confirmed; retry will read first")
+                    self._retry_sync(eid, cfg)
+            else:
+                self._retry_budget.pop(eid, None)
         except Exception as error:  # no immediate replay after uncertain writes
             self.stats["errors"] += 1
             _LOGGER.warning("Indicator reconciliation failed (%s)", type(error).__name__)
@@ -349,6 +375,10 @@ class ButtonBindings:
         for handle in self._debounce.values():
             handle.cancel()
         self._debounce.clear()
+        for handle in self._retry_handles.values():
+            handle.cancel()
+        self._retry_handles.clear()
+        self._retry_budget.clear()
         self._queued_at.clear()
         self._removers.clear()
         tasks = list(self._tasks)

@@ -60,6 +60,7 @@ jobs:
           mkdir -p dist
           git archive --format=zip --prefix=custom_components/terncy/ --output=dist/terncy-v1.0.60-sdk0.4.1-native-blueprint.zip HEAD:custom_components/terncy
           cp docs/qa/native-led-blueprint.zh.md dist/INSTALL.zh.md
+          cp docs/qa/led-responsiveness.zh.md dist/LED-LATENCY.zh.md
           cd dist
           sha256sum terncy-v1.0.60-sdk0.4.1-native-blueprint.zip > SHA256SUMS
       - name: Upload native blueprint candidate

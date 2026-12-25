@@ -104,20 +104,29 @@ def register_native_binding_service(hass: HomeAssistant):
                             blocking=True, target={"entity_id": selected_targets}, context=call.context)
                 return
 
-            desired = target_state(hass, cfg)
-            if desired is None:
-                return
-            actual = await gateway.async_get_button_led(eid)
-            desired = target_state(hass, cfg)
-            if not ready() or actual is None or desired is None:
-                return
-            desired ^= data["invert_led"]
-            last, count = feedback_budget.get(key, (None, 0))
-            if last != desired:
-                count = 0
-                feedback_budget[key] = (desired, count)
-            if actual != desired and count < 3:
+            # The normal 30s automation refresh is only a reconciliation
+            # fallback. Resolve transient lost replies promptly using a new
+            # verified read, and never blindly repeat an unconfirmed write.
+            for delay in (0, .4, 1.0):
+                if delay:
+                    await asyncio.sleep(delay)
+                if not ready() or target_state(hass, cfg) is None:
+                    return
+                actual = await gateway.async_get_button_led(eid)
+                desired = target_state(hass, cfg)
+                if not ready() or desired is None:
+                    return
+                if actual is None:
+                    continue
+                desired ^= data["invert_led"]
+                last, count = feedback_budget.get(key, (None, 0))
+                if last != desired:
+                    count = 0
+                    feedback_budget[key] = (desired, count)
+                if actual == desired or count >= 3:
+                    return
                 feedback_budget[key] = (desired, count + 1)
-                await gateway.async_set_button_led(eid, desired)
+                if await gateway.async_set_button_led(eid, desired):
+                    return
 
     hass.services.async_register(DOMAIN, SERVICE, execute, schema=SCHEMA)

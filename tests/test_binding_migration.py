@@ -168,6 +168,16 @@ class NativeMigrationTests(unittest.IsolatedAsyncioTestCase):
             hass.states.async_set(indicator.entity_id,"off")
             await hass.async_block_till_done()
             gw.async_set_button_led.assert_awaited_with("fixture-endpoint",True)
+            # A transient read failure in the native service does not wait
+            # for the blueprint's 30-second periodic trigger.
+            gw.async_get_button_led.reset_mock()
+            gw.async_set_button_led.reset_mock()
+            gw.async_get_button_led.side_effect=[None,False]
+            await hass.services.async_call("terncy","native_indicator_binding",
+                {"indicator":indicator.entity_id,"targets":[target.entity_id,second.entity_id]},blocking=True)
+            self.assertEqual(gw.async_get_button_led.await_count,2)
+            gw.async_set_button_led.assert_awaited_once_with("fixture-endpoint",True)
+            gw.async_get_button_led.side_effect=None
             # Actual HA blueprint event invokes the old press behavior once.
             hass.states.async_set(target.entity_id,"off")
             hass.bus.async_fire("terncy_led_button_pressed",{
