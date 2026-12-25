@@ -4,6 +4,7 @@ name: HA 2025.4.2 native compatibility smoke
   push:
     branches:
       - candidate/v1.0.60-stock-sdk-led-m2
+      - candidate/v1.0.60-stock-sdk-led-m2-name-sync
 permissions:
   contents: read
 jobs:
@@ -39,3 +40,18 @@ jobs:
           python -m pip install 'terncy==0.4.1'
           python tests/compat_rollback_v1060.py qa-upstream
           python tests/compat_sdk_reconnect.py
+      - name: Package verified name-sync candidate
+        if: github.ref_name == 'candidate/v1.0.60-stock-sdk-led-m2-name-sync'
+        run: |
+          mkdir -p dist
+          git archive --format=zip --prefix=terncy/ --output=dist/terncy-v1.0.60-sdk0.4.2-name-sync.zip HEAD:custom_components/terncy
+          cd dist
+          sha256sum terncy-v1.0.60-sdk0.4.2-name-sync.zip > SHA256SUMS
+      - name: Upload tested HA integration
+        if: github.ref_name == 'candidate/v1.0.60-stock-sdk-led-m2-name-sync'
+        uses: actions/upload-artifact@v4
+        with:
+          name: terncy-v1.0.60-sdk0.4.2-name-sync
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7

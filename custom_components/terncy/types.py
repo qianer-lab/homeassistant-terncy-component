@@ -129,8 +129,13 @@ EntityAvailableMsgData = list[PhysicalDeviceData | TokenData]
 # entityCreated
 EntityCreatedMsgData = list[SceneData | DeviceGroupData]
 
-# entityUpdated
-EntityUpdatedMsgData = list[SceneData | UserData]
+# entityUpdated device notifications may be partial; only identity is used.
+class DeviceUpdateNotice(TypedDict):
+    type: Literal["device"]
+    id: str
+
+
+EntityUpdatedMsgData = list[SceneData | UserData | DeviceUpdateNotice]
 
 
 class TDeviceInfo(TypedDict):
