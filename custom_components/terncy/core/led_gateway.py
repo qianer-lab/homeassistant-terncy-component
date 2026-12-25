@@ -30,6 +30,7 @@ class GatewayLed:
         self._led_entities = {}
         self._led_online = set()
         self._led_rechecks = {}
+        self._led_uncertain = set()
         self._led_models = {}
         self._led_proof_epoch = {}
         self._led_probes = {}
@@ -158,32 +159,46 @@ class GatewayLed:
         for pending in (self._led_probes, self._led_rechecks):
             if task := pending.pop(eid, None):
                 task.cancel()
+        self._led_uncertain.discard(eid)
         self._led_state_update(eid, None)
 
     def _led_probe(self, eid):
         if not self.button_led_available(eid) or eid in self._led_probes:
             return
         async def probe():
-            async with self._led_probe_lock:
-                if not self.button_led_available(eid) or not self.button_led_readable(eid):
+            generation = self._led.generation
+            identity = self._led_models.get(eid)
+            epoch = self._led_proof_epoch.get(eid, 0)
+            model = identity[1] if identity else None
+
+            def eligible():
+                return (self.button_led_available(eid) and self.button_led_readable(eid)
+                        and generation == self._led.generation
+                        and self._led_models.get(eid) == identity
+                        and self._led_proof_epoch.get(eid, 0) == epoch)
+
+            # A reconnect probe can lose one response, particularly while
+            # the gateway is busy. Retry read-only, releasing the shared probe
+            # slot between attempts so one unresponsive key cannot monopolize it.
+            for delay in (0, .2, .6):
+                if delay:
+                    await asyncio.sleep(delay)
+                if not eligible():
                     return
-                generation = self._led.generation
-                identity = self._led_models.get(eid)
-                epoch = self._led_proof_epoch.get(eid, 0)
-                model = identity[1] if identity else None
-                # Known families have documented proto3 zero semantics; other
-                # families require an explicit scalar before writes are offered.
-                value = await self._led.read(eid, explicit_read=model not in READABLE)
-                if (type(value) is bool and generation == self._led.generation
-                    and self.button_led_available(eid) and self._led_models.get(eid) == identity
-                    and self._led_proof_epoch.get(eid, 0) == epoch):
+                async with self._led_probe_lock, self._led.endpoint_lock(eid):
+                    if not eligible():
+                        return
+                    # Unknown families must still prove an explicit Attr41 boolean.
+                    value = await self._led.read(eid, explicit_read=model not in READABLE, timeout=2)
+                if type(value) is bool and eligible():
                     self._led_caps[eid] = (True, True)
                     if hasattr(self, "parsed_devices"):
                         self._ensure_led_entity(eid)
                     self._led_state_update(eid, value)
                     self._led_discovered()
-                else:
-                    self.logger.debug("Indicator capability pending: no verified Attr41 boolean for %s", eid)
+                    return
+            if eligible():
+                self.logger.debug("Indicator capability pending: no verified Attr41 boolean for %s", eid)
         task = self.async_create_task(probe())
         self._led_probes[eid] = task
         task.add_done_callback(lambda done: self._led_probes.pop(eid, None)
@@ -192,35 +207,49 @@ class GatewayLed:
     def _on_led_report(self, eid, value):
         if not self.button_led_readable(eid) or not self.button_led_available(eid):
             return False
-        self._led_state_update(eid, value)
-        if type(value) is bool and not self.button_led_supported(eid):
-            self._led_probe(eid)
-        if value is None and (self.button_led_supported(eid) or self.button_led_mode(eid) in ("independent", "follow")):
-            if eid not in self._led_rechecks:
+        if type(value) is bool:
+            self._led_uncertain.discard(eid)
+            self._led_state_update(eid, value)
+            if not self.button_led_supported(eid):
+                self._led_probe(eid)
+            return True
 
-                async def recheck():
-                    # Deferring also ensures the reader never awaits its own RPC.
-                    await asyncio.sleep(0)
-                    for _ in range(2):
-                        if self._led_state.get(
-                            eid
-                        ) is not None or not self.button_led_available(eid):
-                            break
-                        if await self.async_get_button_led(eid) is not None:
-                            break
+        # An omitted Attr41 value is not an offline notification. Keep the
+        # last verified value briefly while an independent read resolves it;
+        # if both reads fail, report unknown/unavailable instead of guessing.
+        self._led_uncertain.add(eid)
+        if not (self.button_led_supported(eid) or self.button_led_mode(eid) in ("independent", "follow")):
+            self._led_state_update(eid, None)
+            return True
+        if eid not in self._led_rechecks:
+            generation = self._led.generation
+            epoch = self._led_proof_epoch.get(eid, 0)
 
-                t = self.async_create_task(recheck())
-                self._led_rechecks[eid] = t
-                t.add_done_callback(
-                    lambda done: self._led_rechecks.pop(eid, None)
-                    if self._led_rechecks.get(eid) is done
-                    else None
-                )
+            def eligible():
+                return (eid in self._led_uncertain and self.button_led_available(eid)
+                        and self._led.generation == generation
+                        and self._led_proof_epoch.get(eid, 0) == epoch)
+
+            async def recheck():
+                await asyncio.sleep(0)  # never await the reader's own RPC
+                for _ in range(2):
+                    if not eligible():
+                        return
+                    if await self.async_get_button_led(eid, timeout=2) is not None:
+                        return
+                if eligible():
+                    self._led_state_update(eid, None)
+
+            t = self.async_create_task(recheck())
+            self._led_rechecks[eid] = t
+            t.add_done_callback(lambda done: self._led_rechecks.pop(eid, None)
+                if self._led_rechecks.get(eid) is done else None)
         return True
 
     def _on_led_ready(self, up):
         self._led_up = up
         if not up:
+            self._led_uncertain.clear()
             for t in list(self._led_rechecks.values()):
                 t.cancel()
             self._led_rechecks.clear()
@@ -240,14 +269,18 @@ class GatewayLed:
         if up:
             self._led_discovered()
 
-    async def async_get_button_led(self, eid):
-        if (
-            not self._led
-            or not self.button_led_available(eid)
-            or not self.button_led_readable(eid)
-        ):
+    async def async_get_button_led(self, eid, *, timeout=None):
+        channel = self._led
+        if not channel or not self.button_led_available(eid) or not self.button_led_readable(eid):
             return None
-        return await self._led.read(eid)
+        generation = channel.generation
+        epoch = self._led_proof_epoch.get(eid, 0)
+        async with channel.endpoint_lock(eid):
+            if (channel is not self._led or generation != channel.generation
+                    or self._led_proof_epoch.get(eid, 0) != epoch
+                    or not self.button_led_available(eid) or not self.button_led_readable(eid)):
+                return None
+            return await channel.read(eid, timeout=timeout)
 
     async def async_poll_button_led(self, eid, *, status_only=False):
         """Read-only refresh; status observation is never write authority."""
@@ -259,9 +292,9 @@ class GatewayLed:
         identity = self._led_models.get(eid)
         mode = self.button_led_mode(eid)
 
-        # Serialize the fallback read with manual write/readback transactions.
-        # Otherwise a slow, pre-write response can restore an older HA value.
-        async with channel.lock:
+        # Background reads are bounded and ordered per physical endpoint.
+        # They must not occupy the global write queue or delay another LED.
+        async with channel.poll_slots, channel.endpoint_lock(eid):
             if (
                 self._led is not channel or generation != channel.generation
                 or self.config_entry.options.get("enable_mqtt_led") is not True
@@ -274,7 +307,7 @@ class GatewayLed:
                 or self._led_models.get(eid) != identity
             ):
                 return None
-            return await channel.read(eid)
+            return await channel.read(eid, timeout=2)
 
     async def async_set_button_led(self, eid, enabled):
         if (

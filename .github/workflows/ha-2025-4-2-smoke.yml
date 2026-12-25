@@ -5,6 +5,7 @@ name: HA 2025.4.2 native compatibility smoke
     branches:
       - candidate/v1.0.60-stock-sdk-led-m2
       - candidate/v1.0.60-stock-sdk-led-m2-name-sync
+      - candidate/v1.0.60-m2-led-responsiveness
 permissions:
   contents: read
 jobs:
@@ -52,6 +53,23 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: terncy-v1.0.60-sdk0.4.2-name-sync
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Package verified responsiveness candidate
+        if: github.ref_name == 'candidate/v1.0.60-m2-led-responsiveness'
+        run: |
+          mkdir -p dist
+          git archive --format=zip --prefix=custom_components/terncy/ --output=dist/terncy-v1.0.60-sdk0.4.2-led-responsiveness.zip HEAD:custom_components/terncy
+          cp docs/qa/led-responsiveness.zh.md dist/INSTALL.zh.md
+          cd dist
+          sha256sum terncy-v1.0.60-sdk0.4.2-led-responsiveness.zip > SHA256SUMS
+      - name: Upload verified responsiveness candidate
+        if: github.ref_name == 'candidate/v1.0.60-m2-led-responsiveness'
+        uses: actions/upload-artifact@v4
+        with:
+          name: terncy-v1.0.60-sdk0.4.2-led-responsiveness
           path: dist/
           if-no-files-found: error
           retention-days: 7
