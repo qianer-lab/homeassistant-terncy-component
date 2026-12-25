@@ -352,15 +352,26 @@ class OptionsFlowHandler(OptionsFlow):
             self._endpoint = user_input["endpoint"]
             return await self.async_step_binding()
         reg = dr.async_get(self.hass)
-        choices = []
+        choices = [{"value": "__refresh__", "label": "↻ Refresh / 刷新当前 Attr41 探测结果"}]
+        verified = pending = offline = 0
         for eid in eids:
             dev = reg.async_get_device(identifiers={(DOMAIN, eid)})
             name = (dev.name_by_user or dev.name) if dev else None
             label = f"{name} ({eid})" if name else eid
-            if not gateway.button_led_supported(eid):
+            if not getattr(gateway, "button_led_online", lambda _: True)(eid):
+                label += " [offline / 离线]"
+                offline += 1
+            elif not gateway.button_led_supported(eid):
                 label += " [Attr41 pending]"
+                if getattr(gateway, "button_led_historical", lambda _: False)(eid):
+                    label += " [prior proof / 历史已验证]"
+                pending += 1
+            else:
+                verified += 1
             choices.append({"value": eid, "label": label})
-        return self.async_show_form(step_id="button", data_schema=vol.Schema({
+        return self.async_show_form(step_id="button",
+            description_placeholders={"verified": str(verified), "pending": str(pending), "offline": str(offline)},
+            data_schema=vol.Schema({
             vol.Required("endpoint"): selector.SelectSelector({"options": choices, "mode": "dropdown"}),
         }))
 

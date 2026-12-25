@@ -167,7 +167,8 @@
         "title": "Select a button endpoint",
         "data": {
           "endpoint": "Button endpoint"
-        }
+        },
+        "description": "Verified: {verified}; online pending: {pending}; offline: {offline}. The list is a snapshot; background probes continue. Choose Refresh to show current results without reloading the integration."
       },
       "binding": {
         "title": "Binding for {endpoint}",

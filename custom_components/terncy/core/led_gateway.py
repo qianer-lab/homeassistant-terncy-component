@@ -6,8 +6,15 @@ from types import SimpleNamespace
 
 from ..binding import BINDINGS, ENABLE, led_mode
 from .led_channel import LedChannel
+from .led_proof import LedProofs
+
+PROBE_RETRY = (10, 20, 40, 80, 120)
 
 READABLE = {
+    # WS04-D2: exact two-key family. The identified live key reads 1
+    # while dark keys elide proto3 zero. A fresh correlated typed success
+    # is still mandatory for each endpoint; no response/error is not proof.
+    "TERNCY-WS04-D2": {"01", "02"},
     "TERNCY-WS10-D4": {"01", "02", "03", "04"},
     "TERNCY-WS04-D3": {"01", "02", "03"},
 }
@@ -34,7 +41,9 @@ class GatewayLed:
         self._led_models = {}
         self._led_proof_epoch = {}
         self._led_probes = {}
-        self._led_probe_lock = asyncio.Lock()
+        self._led_probe_retry = {}
+        self._led_probe_failures = {}
+        self._led_proofs = LedProofs(self.unique_id, self.config_entry.options.get("mqtt_led_cert_sha256", ""))
         self._led_up = False
         self._led = None
         if self.config_entry.options.get(ENABLE) is True:
@@ -56,6 +65,23 @@ class GatewayLed:
             self._on_led_report, self._on_led_ready, self.async_create_background_task,
         )
 
+    async def _led_load_proofs(self):
+        if self._led is None:
+            return
+        try:
+            await self._led_proofs.load(self.hass, self.config_entry.entry_id)
+        except Exception as exc:
+            self.logger.warning("LED capability history unavailable (%s)", type(exc).__name__)
+
+    def _led_explicit_read(self, eid):
+        identity = self._led_models.get(eid)
+        # Keep the original table for validated families. Unknown families
+        # require an explicit read unless this exact identity proved it before.
+        # No identity only occurs in legacy fixture/status paths; never grants
+        # new capability because discovery probes always require identity.
+        return bool(identity and identity[1] not in READABLE
+                    and not self._led_proofs.proved(eid, identity))
+
     def _led_connected(self):
         if self._led and self.config_entry.options.get(ENABLE) is True:
             self._led.route(self.unique_id, self.api.ip, self.api.port)
@@ -71,6 +97,10 @@ class GatewayLed:
                 await self._led.stop()
             except Exception as exc:
                 self.logger.warning("LED stop ignored failure (%s)", type(exc).__name__)
+        try:
+            await self._led_proofs.flush()
+        except Exception as exc:
+            self.logger.warning("LED capability history save unavailable (%s)", type(exc).__name__)
 
     def _led_pressed(self, eid, device_id):
         if self._led and self.button_led_supported(eid):
@@ -86,6 +116,7 @@ class GatewayLed:
 
     def _led_forget(self, eid):
         self._led_offline(eid)
+        self._led_proofs.forget(eid)
         self._led_caps.pop(eid, None)
         self._led_models.pop(eid, None)
         self._led_state.pop(eid, None)
@@ -98,7 +129,9 @@ class GatewayLed:
         eid = svc["id"]
         caps = capability(model, device_data.get("version"), svc.get("profile"), eid)
         previously_online = eid in self._led_online
-        identity = (device_data["id"], model, str(device_data.get("version")))
+        version = device_data.get("version")
+        identity = (device_data["id"], model, str(version) if type(version) in (int, str) else None)
+        self._led_proofs.forget_changed(eid, identity if caps[0] else None)
         changed = not previously_online or self._led_models.get(eid) != identity or not self.button_led_readable(eid)
         if self.button_led_readable(eid) and (changed or not online or not caps[0]):
             self._led_revoke(eid)
@@ -127,6 +160,14 @@ class GatewayLed:
         if opts.get(ENABLE) is not True:
             return "factory"
         return led_mode(opts.get(BINDINGS, {}).get(eid), self.unique_id)
+
+    def button_led_historical(self, eid):
+        """Prior explicit protocol proof, not current availability."""
+        return self._led_proofs.proved(eid, self._led_models.get(eid))
+
+    def button_led_online(self, eid):
+        """Physical availability in the native gateway snapshot, not MQTT proof."""
+        return self.is_connected and eid in self._led_online and not self._stopped
 
     def button_led_available(self, eid):
         return (
@@ -159,17 +200,25 @@ class GatewayLed:
         for pending in (self._led_probes, self._led_rechecks):
             if task := pending.pop(eid, None):
                 task.cancel()
+        if handle := self._led_probe_retry.pop(eid, None):
+            handle.cancel()
+        self._led_probe_failures.pop(eid, None)
         self._led_uncertain.discard(eid)
         self._led_state_update(eid, None)
 
-    def _led_probe(self, eid):
+    def _led_probe(self, eid, *, retry=False, urgent=False):
         if not self.button_led_available(eid) or eid in self._led_probes:
             return
+        if handle := self._led_probe_retry.get(eid):
+            if not urgent:
+                return
+            self._led_probe_retry.pop(eid, None)
+            handle.cancel()
+
         async def probe():
             generation = self._led.generation
             identity = self._led_models.get(eid)
             epoch = self._led_proof_epoch.get(eid, 0)
-            model = identity[1] if identity else None
 
             def eligible():
                 return (self.button_led_available(eid) and self.button_led_readable(eid)
@@ -177,20 +226,30 @@ class GatewayLed:
                         and self._led_models.get(eid) == identity
                         and self._led_proof_epoch.get(eid, 0) == epoch)
 
-            # A reconnect probe can lose one response, particularly while
-            # the gateway is busy. Retry read-only, releasing the shared probe
-            # slot between attempts so one unresponsive key cannot monopolize it.
-            for delay in (0, .2, .6):
+            # A discovery snapshot can contain dozens of endpoints. Defer the
+            # first unassigned/unproven key briefly to let configured or
+            # previously verified keys take the first available slots.
+            if (not retry and self.button_led_mode(eid) == "factory"
+                    and not self._led_proofs.proved(eid, identity)):
+                await asyncio.sleep(.15)
+            # Probe and status reads share the bounded background slots, not
+            # the global write lock. Failed keys release their slot between
+            # attempts so one unresponsive endpoint cannot monopolize them.
+            for delay in ((0,) if retry else (0, .2, .6)):
                 if delay:
                     await asyncio.sleep(delay)
                 if not eligible():
                     return
-                async with self._led_probe_lock, self._led.endpoint_lock(eid):
+                async with self._led.poll_slots, self._led.endpoint_lock(eid):
                     if not eligible():
                         return
-                    # Unknown families must still prove an explicit Attr41 boolean.
-                    value = await self._led.read(eid, explicit_read=model not in READABLE, timeout=2)
+                    explicit = identity is None or self._led_explicit_read(eid)
+                    # A new session needs a live typed read even with history.
+                    value = await self._led.read(eid, explicit_read=explicit, timeout=2)
                 if type(value) is bool and eligible():
+                    if explicit:
+                        self._led_proofs.remember_explicit(eid, identity)
+                    self._led_probe_failures.pop(eid, None)
                     self._led_caps[eid] = (True, True)
                     if hasattr(self, "parsed_devices"):
                         self._ensure_led_entity(eid)
@@ -198,7 +257,17 @@ class GatewayLed:
                     self._led_discovered()
                     return
             if eligible():
-                self.logger.debug("Indicator capability pending: no verified Attr41 boolean for %s", eid)
+                count = self._led_probe_failures.get(eid, 0)
+                self._led_probe_failures[eid] = min(count + 1, len(PROBE_RETRY) - 1)
+
+                def later():
+                    self._led_probe_retry.pop(eid, None)
+                    if eligible() and not self.button_led_supported(eid):
+                        self._led_probe(eid, retry=True)
+
+                self._led_probe_retry[eid] = asyncio.get_running_loop().call_later(
+                    PROBE_RETRY[count], later)
+                self.logger.debug("Indicator capability pending; scheduled bounded read retry")
         task = self.async_create_task(probe())
         self._led_probes[eid] = task
         task.add_done_callback(lambda done: self._led_probes.pop(eid, None)
@@ -211,7 +280,7 @@ class GatewayLed:
             self._led_uncertain.discard(eid)
             self._led_state_update(eid, value)
             if not self.button_led_supported(eid):
-                self._led_probe(eid)
+                self._led_probe(eid, urgent=True)
             return True
 
         # An omitted Attr41 value is not an offline notification. Keep the
@@ -250,6 +319,10 @@ class GatewayLed:
         self._led_up = up
         if not up:
             self._led_uncertain.clear()
+            for handle in self._led_probe_retry.values():
+                handle.cancel()
+            self._led_probe_retry.clear()
+            self._led_probe_failures.clear()
             for t in list(self._led_rechecks.values()):
                 t.cancel()
             self._led_rechecks.clear()
@@ -280,7 +353,7 @@ class GatewayLed:
                     or self._led_proof_epoch.get(eid, 0) != epoch
                     or not self.button_led_available(eid) or not self.button_led_readable(eid)):
                 return None
-            return await channel.read(eid, timeout=timeout)
+            return await channel.read(eid, explicit_read=self._led_explicit_read(eid), timeout=timeout)
 
     async def async_poll_button_led(self, eid, *, status_only=False):
         """Read-only refresh; status observation is never write authority."""
@@ -307,7 +380,7 @@ class GatewayLed:
                 or self._led_models.get(eid) != identity
             ):
                 return None
-            return await channel.read(eid, timeout=2)
+            return await channel.read(eid, explicit_read=self._led_explicit_read(eid), timeout=2)
 
     async def async_set_button_led(self, eid, enabled):
         if (
