@@ -15,7 +15,7 @@ from homeassistant import loader
 from custom_components.terncy.binding import BINDINGS, ENABLE, UNBOUND_CONFIRMED, led_mode
 from custom_components.terncy.binding_migration import (
     MigrationError, append_rows, prepare, next_options, stage_native_automations, BACKUP,
-    rollback_preview, rollback_migration,
+    rollback_preview, rollback_migration, automation_id,
 )
 from custom_components.terncy.native_binding import register_native_binding_service
 
@@ -50,6 +50,54 @@ class FileMigrationTests(unittest.TestCase):
 
 
 class NativeMigrationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_rollback_preflights_every_row_and_restores_partial_failure(self):
+        import yaml
+        with tempfile.TemporaryDirectory() as tmp:
+            hass=HomeAssistant(tmp)
+            reg=er.async_get(hass)
+            await reg.async_load()
+            gateway=NS(unique_id="synthetic-hub")
+            base={"mode":"follow","gateway_id":gateway.unique_id,UNBOUND_CONFIRMED:True}
+            independent={**base,"mode":"independent"}
+            entry=NS(entry_id="synthetic-entry", options={BINDINGS:{"a":independent,"b":independent},
+                BACKUP:{"a":base,"b":base}})
+            rows=[]; entities=[]
+            for endpoint in ("a","b"):
+                identifier=automation_id(entry.entry_id,endpoint)
+                entities.append(reg.async_get_or_create("automation","automation",identifier,
+                    suggested_object_id=f"test_{endpoint}").entity_id)
+                rows.append({"id":identifier,"use_blueprint":{"path":"terncy/indicator.yaml",
+                    "input":{"entry_id":entry.entry_id,"endpoint":endpoint}}})
+                hass.states.async_set(entities[-1],"on")
+            file=Path(tmp)/"automations.yaml"
+            rows[1]["use_blueprint"]["path"]="other.yaml"
+            file.write_text(yaml.safe_dump(rows))
+            calls=[]
+            @callback
+            def off(call):
+                entity=call.data["entity_id"]
+                calls.append(("off",entity))
+                if entity == entities[1]:
+                    raise RuntimeError("fixture failure")
+                hass.states.async_set(entity,"off")
+            @callback
+            def on(call):
+                entity=call.data["entity_id"]
+                calls.append(("on",entity))
+                hass.states.async_set(entity,"on")
+            hass.services.async_register("automation","turn_off",off)
+            hass.services.async_register("automation","turn_on",on)
+            snapshot=rollback_preview(entry,gateway)
+            with self.assertRaises(MigrationError):
+                await rollback_migration(hass,entry,gateway,snapshot)
+            self.assertEqual(calls,[])
+            rows[1]["use_blueprint"]["path"]="terncy/indicator.yaml"
+            file.write_text(yaml.safe_dump(rows))
+            with self.assertRaises(RuntimeError):
+                await rollback_migration(hass,entry,gateway,snapshot)
+            self.assertTrue(all(hass.states.get(x).state=="on" for x in entities))
+            self.assertEqual(entry.options[BINDINGS]["a"]["mode"],"independent")
+
     async def test_ha_automation_stage_legacy_handoff_and_press(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)

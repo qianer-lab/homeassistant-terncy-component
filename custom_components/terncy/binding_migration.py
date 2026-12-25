@@ -250,6 +250,8 @@ async def rollback_migration(hass, entry, gateway, snapshot):
         )
         index = {str(row.get("id")): row for row in rows}
         reg = er.async_get(hass)
+        enabled = []
+        # Validate the complete batch before disabling even one native automation.
         for eid in snapshot:
             ident = automation_id(entry.entry_id, eid)
             row = index.get(ident)
@@ -260,13 +262,31 @@ async def rollback_migration(hass, entry, gateway, snapshot):
                         or args.get("endpoint") != eid):
                     raise MigrationError("Native automation has been repurposed")
             entity_id = reg.async_get_entity_id("automation", "automation", ident)
-            if entity_id and hass.states.get(entity_id):
+            state = hass.states.get(entity_id) if entity_id else None
+            if state is not None and state.state == "on":
+                enabled.append(entity_id)
+            elif state is not None and state.state != "off":
+                raise MigrationError("Native automation state is not confirmed")
+        disabled = []
+        try:
+            for entity_id in enabled:
+                disabled.append(entity_id)
                 await hass.services.async_call("automation", "turn_off",
                     {"entity_id":entity_id, "stop_actions":True}, blocking=True)
                 if hass.states.get(entity_id).state != "off":
                     raise MigrationError("Native automation still enabled")
-        if dict(entry.options) != original:
-            raise MigrationError("Options changed during rollback")
+            if dict(entry.options) != original:
+                raise MigrationError("Options changed during rollback")
+        except Exception:
+            # Legacy ownership has not changed. Restore the prior native enable
+            # state if a later step fails; never remove or rewrite automation rows.
+            for entity_id in disabled:
+                try:
+                    await hass.services.async_call("automation", "turn_on",
+                        {"entity_id": entity_id}, blocking=True)
+                except Exception:
+                    pass
+            raise
         result = deepcopy(original)
         result[BINDINGS].update(snapshot)
         return result
