@@ -6,6 +6,7 @@ name: HA 2025.4.2 native compatibility smoke
       - candidate/v1.0.60-stock-sdk-led-m1
       - candidate/v1.0.60-stock-sdk-led-m1-name-sync
       - candidate/v1.0.60-m1-native-blueprint
+      - candidate/v1.0.60-m1-native-blueprint-probe-stability
 permissions:
   contents: read
 jobs:
@@ -68,6 +69,24 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: terncy-v1.0.60-sdk0.4.1-native-blueprint
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Package verified probe stability candidate
+        if: github.ref_name == 'candidate/v1.0.60-m1-native-blueprint-probe-stability'
+        run: |
+          mkdir -p dist
+          git archive --format=zip --prefix=custom_components/terncy/ --output=dist/terncy-v1.0.60-sdk0.4.1-native-blueprint-probe-stability.zip HEAD:custom_components/terncy
+          cp docs/qa/native-led-blueprint.zh.md dist/BLUEPRINT.zh.md
+          cp docs/qa/led-probe-stability.zh.md dist/INSTALL.zh.md
+          cd dist
+          sha256sum terncy-v1.0.60-sdk0.4.1-native-blueprint-probe-stability.zip > SHA256SUMS
+      - name: Upload verified probe stability candidate
+        if: github.ref_name == 'candidate/v1.0.60-m1-native-blueprint-probe-stability'
+        uses: actions/upload-artifact@v4
+        with:
+          name: terncy-v1.0.60-sdk0.4.1-native-blueprint-probe-stability
           path: dist/
           if-no-files-found: error
           retention-days: 7

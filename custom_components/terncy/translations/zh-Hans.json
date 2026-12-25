@@ -147,7 +147,8 @@
         "title": "选择按键端点",
         "data": {
           "endpoint": "按键端点"
-        }
+        },
+        "description": "当前已确认 {verified} 个，在线待确认 {pending} 个，离线 {offline} 个。下拉列表是打开时的快照；探测在后台按批执行。选择刷新即可重新显示当前结果，无须重新加载小燕集成。"
       },
       "binding": {
         "title": "绑定 {endpoint}",

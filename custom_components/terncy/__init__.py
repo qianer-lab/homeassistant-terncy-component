@@ -58,6 +58,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await hub_manager.start_discovery()
 
     gateway = TerncyGateway(hass, entry)
+    await gateway._led_load_proofs()
     hass.data[DOMAIN][entry.entry_id] = gateway
 
     # first create gateway device
