@@ -106,8 +106,14 @@ async def exercise(stack,ctx,pin,original,port):
 
         choose = await flow.async_step_button()
         supported = next(iter(choose["data_schema"].schema.values())).config["options"]
-        assert [opt["value"] for opt in supported]==sorted([EID, "000000000000cafe-03"])
+        assert [opt["value"] for opt in supported]==["__refresh__",*sorted([EID, "000000000000cafe-03"])]
         assert any("pending" in opt["label"] for opt in supported)
+        assert choose["description_placeholders"]=={"verified":"1","pending":"1","offline":"0"}
+        gw._led_online.discard("000000000000cafe-03")
+        fresh = await flow.async_step_button({"endpoint":"__refresh__"})
+        assert fresh["description_placeholders"]=={"verified":"1","pending":"0","offline":"1"}
+        assert any("offline" in opt["label"] for opt in next(iter(fresh["data_schema"].schema.values())).config["options"])
+        gw._led_online.add("000000000000cafe-03")
         edit = await flow.async_step_button({"endpoint":EID})
         entry.options = (await flow.async_step_binding(edit["data_schema"]({
             "mode":"follow","targets":["light.bench"],"single_press":True,"sync_led":True,

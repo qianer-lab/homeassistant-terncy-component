@@ -67,6 +67,7 @@ class Broker:
         self.register = 0
         self.registers = {}
         self.code = 0
+        self.read_code = 0
         self.reject_auth = False
         self.ignore = False
         self.mute = False
@@ -109,7 +110,7 @@ class Broker:
                 d = (
                     (w.vi(1, self.code) if self.code else b"")
                     if write
-                    else (w.vi(2, value) if value else b"")
+                    else (w.vi(1, self.read_code) if self.read_code else (w.vi(2, value) if value else b""))
                 )
                 for corr, kind in [
                     (b"stale", 64 if write else 42),
@@ -418,6 +419,146 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         await b.event(1)
         await self.until(lambda: g.button_led_supported(EID))
         self.assertTrue(await g.async_set_button_led(EID, False))
+
+    async def test_proof_persists_exact_identity_but_needs_fresh_typed_read(self):
+        from homeassistant.core import HomeAssistant
+        from custom_components.terncy.core.led_proof import LedProofs
+        g = self.g
+        g.hass = HomeAssistant(self.tmp.name)
+        await g._led_load_proofs()
+        key = EID[:-2] + "02"
+        g._led_online = {key}
+        g._led_caps.clear()
+        identity = ("fixture-device", "TERNCY-WS99-D4", "1")
+        g._led_models[key] = identity
+        g._led_caps[key] = (True, False)
+        b, p = await self.server()
+        self.addAsyncCleanup(self.ch.stop)
+        b.registers[key] = 1
+        self.ch.route(HUB, "127.0.0.1", p)
+        await self.until(lambda: g.button_led_supported(key))
+        self.assertTrue(g._led_proofs.proved(key, identity))
+        await g._led_stop_safe()
+        # New Store/gateway session, same exact physical identity. The old
+        # on-state must never be restored or authorize a write by itself.
+        g._led_proofs = LedProofs(HUB, self.pin)
+        await g._led_load_proofs()
+        self.assertTrue(g._led_proofs.proved(key, identity))
+        self.assertFalse(g._led_proofs.proved(key, ("fixture-device","TERNCY-WS99-D4","2")))
+        self.assertFalse(g._led_proofs.proved(key[:-2]+"01", identity))
+        for gateway, pin, entry in (("box-fixture-other",self.pin,"one"), (HUB,"different-pin","one"), (HUB,self.pin,"other-entry")):
+            wrong = LedProofs(gateway,pin)
+            await wrong.load(g.hass,entry)
+            self.assertFalse(wrong.proved(key,identity))
+        self.assertFalse(g._led_proofs.proved(key,("fixture-device","TERNCY-WS99-D4",None)))
+        self.assertFalse(g.button_led_supported(key))
+        self.assertIsNone(g._led_state[key])
+        b.registers[key] = 0
+        b.read_code = 41
+        with patch("custom_components.terncy.core.led_gateway.PROBE_RETRY", (.12, .12, .12)):
+            self.ch.route(HUB, "127.0.0.1", p)
+            await self.until(lambda: key in g._led_probe_retry)
+            self.assertFalse(g.button_led_supported(key))
+            self.assertFalse(await g.async_set_button_led(key, True))
+            b.read_code = 0  # typed success with omitted scalar zero
+            await self.until(lambda: g.button_led_supported(key))
+        self.assertIs(g._led_state[key],False)
+        self.assertNotIn("write",b.log)
+        # Version change removes old history. Omitted zero is not newly
+        # sufficient, even though that endpoint previously qualified.
+        g._led_device_seen("TERNCY-WS99-D4", {"id":"fixture-device","version":"2"},
+                           {"id":key,"profile":2},True)
+        await self.until(lambda: key in g._led_probe_retry)
+        self.assertFalse(g.button_led_supported(key))
+        self.assertFalse(g._led_proofs.proved(key, identity))
+        self.assertFalse(await g.async_set_button_led(key, True))
+        # True offline never keeps retrying or pretends to be pending.
+        g._led_offline(key)
+        self.assertFalse(g.button_led_online(key))
+        self.assertNotIn(key,g._led_probe_retry)
+        self.assertFalse(g.button_led_available(key))
+        await g._led_stop_safe()
+
+    async def test_exact_ws04_d2_off_read_and_reload_no_factory_write(self):
+        g = self.g
+        g.config_entry.options["button_led_bindings"] = {}
+        g._led_online.clear()
+        g._led_caps.clear()
+        b,p = await self.server()
+        self.addAsyncCleanup(self.ch.stop)
+        keys = [EID[:-2]+n for n in ("01","02")]
+        for k in keys:
+            g._led_models[k] = ("fixture-panel","TERNCY-WS04-D2","1")
+            g._led_caps[k] = capability("TERNCY-WS04-D2",1,2,k)
+            g._led_online.add(k)
+            b.registers[k] = 0
+        # Initially both actual LEDs dark, typed read responses omit zero.
+        self.ch.route(HUB,"127.0.0.1",p)
+        await self.until(lambda: all(g.button_led_supported(k) for k in keys))
+        self.assertTrue(all(g._led_state[k] is False for k in keys))
+        self.assertEqual(capability("TERNCY-WS04-D2",1,2,EID), (False,False))
+        for k in keys:
+            self.assertFalse(await g.async_set_button_led(k, True))
+        await self.ch.stop()
+        self.assertTrue(all(not g.button_led_supported(k) for k in keys))
+        b.read_code = 41
+        with patch("custom_components.terncy.core.led_gateway.PROBE_RETRY", (.10,.15,.2)):
+            self.ch.route(HUB,"127.0.0.1",p)
+            await self.until(lambda: all(k in g._led_probe_retry for k in keys))
+            self.assertTrue(all(not g.button_led_supported(k) for k in keys))
+            b.read_code = 0
+            await self.until(lambda: all(g.button_led_supported(k) for k in keys))
+        self.assertTrue(all(g._led_state[k] is False for k in keys))
+        self.assertNotIn("write",b.log)
+
+    async def test_bulk_probe_prioritizes_bound_key_and_excludes_offline(self):
+        g = self.g
+        g._led_caps.clear()
+        g._led_online.clear()
+        b,p = await self.server()
+        self.addAsyncCleanup(self.ch.stop)
+        # Six unbound unknown-family endpoints fail; bound known-family key
+        # is deliberately last in snapshot order. One extra key is offline.
+        for n in range(6):
+            key = f"abcdef12340000{n:02x}-01"
+            b.registers[key] = 0
+            b.mute_reads.add(key)
+            g._led_models[key] = ("fixture-"+str(n),"TERNCY-WS04-D2","1")
+            g._led_caps[key] = (True,False)
+            if n != 5:
+                g._led_online.add(key)
+        offline = "abcdef1234000005-01"
+        g._led_models[EID] = ("fixture-bound","TERNCY-WS10-D4","10")
+        g._led_online.add(EID)
+        g._led_caps[EID] = (True,False)
+        with patch("custom_components.terncy.core.led_channel.LIMIT", .6):
+            self.ch.route(HUB,"127.0.0.1",p)
+            async with asyncio.timeout(.45):
+                while not g.button_led_supported(EID):
+                    await asyncio.sleep(.005)
+            self.assertFalse(g.button_led_online(offline))
+            self.assertNotIn(offline,g._led_probes)
+            self.assertNotIn(offline,g._led_probe_retry)
+            self.assertFalse(any(g.button_led_supported(k) for k in b.registers))
+        self.assertNotIn("write",b.log)
+
+    async def test_long_pending_retries_and_reload_only_read(self):
+        g = self.g
+        g._led_models[EID] = ("fixture-device", "TERNCY-WS10-D4", "10")
+        g._led_caps[EID] = (True,False)
+        b,p = await self.server()
+        self.addAsyncCleanup(self.ch.stop)
+        b.mute_reads.add(EID)
+        with (patch("custom_components.terncy.core.led_channel.LIMIT", .03),
+              patch("custom_components.terncy.core.led_gateway.PROBE_RETRY", (.10,.15,.20))):
+            self.ch.route(HUB,"127.0.0.1",p)
+            await self.until(lambda: EID in g._led_probe_retry)
+            self.assertFalse(g.button_led_supported(EID))
+            self.assertEqual(b.log.count("read"),3)
+            b.mute_reads.clear()
+            await self.until(lambda: g.button_led_supported(EID))
+            self.assertIs(g._led_state[EID],False)
+        self.assertNotIn("write",b.log)
 
     async def test_reconnect_probe_retries_lost_response_without_writes(self):
         g = self.g
