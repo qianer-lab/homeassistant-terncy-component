@@ -18,20 +18,36 @@ READABLE = {
     "TERNCY-WS10-D4": {"01", "02", "03", "04"},
     "TERNCY-WS04-D3": {"01", "02", "03"},
 }
-# Other Terncy wall-switch families can qualify only through an explicit
-# authenticated Attr41 boolean read. Never scan arbitrary relay/plug profiles.
+# Preserve existing write eligibility exactly; new switch/button categories
+# are read-only discovery candidates until separately validated on real hardware.
+def _legacy_candidate(model, profile, endpoint):
+    if profile != 2:
+        return False
+    if model in READABLE:
+        return endpoint in READABLE[model]
+    return bool(re.fullmatch(r"TERNCY-WS[A-Z0-9-]+", model) and 1 <= int(endpoint) <= 16)
+
+
 def capability(model, version, profile, eid):
     m = re.fullmatch(r"[a-fA-F0-9]{16}-(\d{2})", eid)
-    if profile != 2 or not m or not isinstance(model, str):
+    if not m or not isinstance(model, str) or not 1 <= int(m[1]) <= 16:
         return False, False
+    if _legacy_candidate(model, profile, m[1]):
+        return True, False
     if model in READABLE:
-        return m[1] in READABLE[model], False
-    return bool(re.fullmatch(r"TERNCY-WS[A-Z0-9-]+", model) and 1 <= int(m[1]) <= 16), False
+        return False, False
+    # Use only real discovered switch/button services, not synthetic EIDs.
+    # Profile 6 is explicitly the Terncy button profile; profile 2/4
+    # are admitted for wall/wireless-switch model families only.
+    vendor = bool(re.fullmatch(r"TERNCY-[A-Z0-9-]{1,48}", model))
+    family = bool(re.fullmatch(r"TERNCY-(?:WS|BS)[A-Z0-9-]{1,48}", model))
+    return vendor and (profile == 6 or (profile in (2, 4) and family)), False
 
 
 class GatewayLed:
     def _led_init(self):
         self._led_caps = {}
+        self._led_probe_only = set()
         self._led_state = {}
         self._led_listeners = {}
         self._led_entities = {}
@@ -103,7 +119,7 @@ class GatewayLed:
             self.logger.warning("LED capability history save unavailable (%s)", type(exc).__name__)
 
     def _led_pressed(self, eid, device_id):
-        if self._led and self.button_led_supported(eid):
+        if self._led and self.button_led_can_write(eid):
             self.hass.bus.async_fire("terncy_led_button_pressed", {
                 "entry_id": self.config_entry.entry_id, "gateway_id": self.unique_id,
                 "source": eid, "click_times": 1, "device_id": device_id,
@@ -118,6 +134,7 @@ class GatewayLed:
         self._led_offline(eid)
         self._led_proofs.forget(eid)
         self._led_caps.pop(eid, None)
+        self._led_probe_only.discard(eid)
         self._led_models.pop(eid, None)
         self._led_state.pop(eid, None)
         self._led_entities.pop(eid, None)
@@ -131,8 +148,17 @@ class GatewayLed:
         previously_online = eid in self._led_online
         version = device_data.get("version")
         identity = (device_data["id"], model, str(version) if type(version) in (int, str) else None)
+        probe_only = caps[0] and not _legacy_candidate(model, svc.get("profile"), eid[-2:])
+        role_changed = eid in self._led_models and probe_only != (eid in self._led_probe_only)
+        if role_changed:
+            self._led_proofs.forget(eid)
+        if probe_only:
+            self._led_probe_only.add(eid)
+        else:
+            self._led_probe_only.discard(eid)
         self._led_proofs.forget_changed(eid, identity if caps[0] else None)
-        changed = not previously_online or self._led_models.get(eid) != identity or not self.button_led_readable(eid)
+        changed = (role_changed or not previously_online or self._led_models.get(eid) != identity
+                   or not self.button_led_readable(eid))
         if self.button_led_readable(eid) and (changed or not online or not caps[0]):
             self._led_revoke(eid)
         if caps[0]:
@@ -155,7 +181,12 @@ class GatewayLed:
     def button_led_supported(self, eid):
         return self._led_caps.get(eid, (False, False))[1]
 
+    def button_led_can_write(self, eid):
+        return self.button_led_supported(eid) and eid not in self._led_probe_only
+
     def button_led_mode(self, eid):
+        if eid in self._led_probe_only:
+            return "factory"
         opts = self.config_entry.options
         if opts.get(ENABLE) is not True:
             return "factory"
@@ -390,7 +421,7 @@ class GatewayLed:
         if (
             not self._led
             or type(enabled) is not bool
-            or not self.button_led_supported(eid)
+            or not self.button_led_can_write(eid)
             or not self.button_led_available(eid)
             or self.button_led_mode(eid) not in ("independent", "follow")
         ):
@@ -399,7 +430,7 @@ class GatewayLed:
         identity = self._led_models.get(eid)
         mode = self.button_led_mode(eid)
         def eligible():
-            return (self.button_led_available(eid) and self.button_led_supported(eid)
+            return (self.button_led_available(eid) and self.button_led_can_write(eid)
                 and self._led_proof_epoch.get(eid, 0) == epoch
                 and self._led_models.get(eid) == identity and self.button_led_mode(eid) == mode)
         return await self._led.write(eid, enabled, eligible=eligible)

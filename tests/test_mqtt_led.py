@@ -420,6 +420,40 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         await self.until(lambda: g.button_led_supported(EID))
         self.assertTrue(await g.async_set_button_led(EID, False))
 
+    async def test_all_switch_read_only_discovery_and_bs01_g3(self):
+        g = self.g
+        b, _ = await self.go()
+        model = "TERNCY-BS01-G3"
+        keys = [EID[:-2] + n for n in ("01", "02", "03")]
+        profiles = (2, 4, 6)
+        b.log.clear()
+        for i, (key, profile) in enumerate(zip(keys, profiles)):
+            self.assertEqual(capability(model, 1, profile, key), (True, False))
+            b.registers[key] = 0 if i == 1 else 1
+            g._led_device_seen(model, {"id": "fixture-bs01", "version": 1},
+                               {"id": key, "profile": profile}, True)
+        await self.until(lambda: g.button_led_supported(keys[0]) and g.button_led_supported(keys[2]))
+        await self.until(lambda: keys[1] in g._led_probe_retry)
+        self.assertFalse(g.button_led_supported(keys[1]))
+        self.assertTrue(all(key in g._led_probe_only for key in keys))
+        self.assertIn("read", b.log)
+        # An omitted scalar cannot prove a new model until an explicit read.
+        b.registers[keys[1]] = 1
+        g._led_probe(keys[1], urgent=True)
+        await self.until(lambda: all(g.button_led_supported(key) for key in keys))
+        for key in keys:
+            self.assertFalse(g.button_led_can_write(key))
+            g.config_entry.options["button_led_bindings"][key] = {
+                "gateway_id": HUB, "mode": "independent", "no_native_led_binding_confirmed": True}
+            self.assertEqual(g.button_led_mode(key), "factory")
+            self.assertFalse(await g.async_set_button_led(key, True))
+        self.assertNotIn("write", b.log)
+        self.assertEqual(capability("TERNCY-WS88-X", 1, 4, keys[0]), (True, False))
+        self.assertEqual(capability("TERNCY-BUTTON", 1, 6, keys[0]), (True, False))
+        self.assertEqual(capability(model, 1, 1, keys[0]), (False, False))
+        self.assertEqual(capability(model, 1, 5, keys[0]), (False, False))
+        self.assertEqual(capability(model, 1, 6, EID[:-2] + "00"), (False, False))
+
     async def test_proof_persists_exact_identity_but_needs_fresh_typed_read(self):
         from homeassistant.core import HomeAssistant
         from custom_components.terncy.core.led_proof import LedProofs

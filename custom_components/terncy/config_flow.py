@@ -368,6 +368,8 @@ class OptionsFlowHandler(OptionsFlow):
                 pending += 1
             else:
                 verified += 1
+                if not getattr(gateway, "button_led_can_write", gateway.button_led_supported)(eid):
+                    label += " [Attr41 read-only / 只读已验证]"
             choices.append({"value": eid, "label": label})
         return self.async_show_form(step_id="button",
             description_placeholders={"verified": str(verified), "pending": str(pending), "offline": str(offline)},
@@ -387,7 +389,7 @@ class OptionsFlowHandler(OptionsFlow):
             gw = self._gateway
             if mode not in MODES:
                 errors["mode"] = "invalid_mode"
-            elif mode != "factory" and (gw is None or not gw.button_led_supported(eid)):
+            elif mode != "factory" and (gw is None or not getattr(gw, "button_led_can_write", gw.button_led_supported)(eid)):
                 errors["base"] = "unsupported_button"
             elif mode != "factory" and user_input.get(UNBOUND_CONFIRMED) is not True:
                 errors[UNBOUND_CONFIRMED] = "check_native_binding"
