@@ -22,3 +22,6 @@ custom_components.terncy.core.led_channel: debug
 docker logs --since 5m homeassistant 2>&1 | grep -F 'Attr41 diagnostic' | tail -n 60
 ```
 只输出合法通用型号、匹配的响应 kind 和分类：explicit_1、explicit_0、omitted_zero、typed_error_or_invalid、error_result、timeout 或 transport_error。无端点ID、家庭名称、IP、token、原始报文。日志为只读诊断，不发写入。完成后将上述 logger 改为 warning。
+
+## 全开关只读探测（候选）
+历史已验证的 WS 能力与绑定逻辑保持原样。新增 BS 系列（如 BS01-G3）及其他厂商开关/按钮实际服务端点：WS/BS 的 profile 2/4、Terncy 的 profile 6。仅向网关已发现且在线、地址合法的按键端点发送 Attr41 读取；不会猜测端点或对灯、插座及窗帘发送探测。未知型号须独立取得明确布尔响应；省略零、超时和错误仍是 pending。通过的新增端点显示只读 LED 状态，暂不开放写入或联动；需要型号实测后另行确认。不修改原厂绑定、不发写请求。诊断仅输出型号和分类，无本地 ID、IP、名称或凭证。

@@ -242,7 +242,8 @@ class ButtonBindings:
         # During that interval revoke old behavior immediately, not on next reload.
         return (not self._stopped and self.entry.options.get(ENABLE) is True
                 and self.entry.options.get(BINDINGS, {}).get(eid) == self.config.get(eid)
-                and self.gateway.is_connected and self.gateway.button_led_supported(eid)
+                and self.gateway.is_connected
+                and getattr(self.gateway, "button_led_can_write", self.gateway.button_led_supported)(eid)
                 and led_mode(self.config.get(eid), self.gateway.unique_id) != "factory")
 
     @callback

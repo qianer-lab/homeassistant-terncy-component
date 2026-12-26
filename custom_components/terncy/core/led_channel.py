@@ -276,7 +276,7 @@ class LedChannel:
         self.pid = self.pid % 65535 + 1
         f = asyncio.get_running_loop().create_future()
         model = diagnostic_model if (value is None and isinstance(diagnostic_model, str)
-            and re.fullmatch(r"TERNCY-WS[A-Z0-9-]{1,48}", diagnostic_model)) else None
+            and re.fullmatch(r"TERNCY-[A-Z0-9-]{1,48}", diagnostic_model)) else None
         self.pending[corr] = (f, 42 if value is None else 64, explicit_read, model)
         try:
             async with asyncio.timeout(LIMIT if timeout is None else min(LIMIT, timeout)):
