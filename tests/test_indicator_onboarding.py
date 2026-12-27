@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 from homeassistant import config_entries
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import device_registry as dr
 from custom_components.terncy.binding import BINDINGS, ENABLE, UNBOUND_CONFIRMED
 from custom_components.terncy.config_flow import (
     TerncyConfigFlow, eligible_indicator_endpoints, batch_indicator_options,
@@ -59,6 +60,7 @@ class IndicatorOnboardingTests(unittest.IsolatedAsyncioTestCase):
             fake.entry_id,fake.domain,fake.options,fake.data="bench","terncy",opts,{}
             hass.config_entries=Mock(spec=config_entries.ConfigEntries)
             hass.config_entries.async_get_known_entry.return_value=fake
+            await dr.async_get(hass).async_load()
             hass.data["terncy"]={"bench":gw}
             flow=TerncyConfigFlow.async_get_options_flow(fake)
             flow.hass,flow.handler=hass,fake.entry_id
