@@ -155,9 +155,12 @@ def _read_file(path):
     return path.read_bytes().decode("utf-8") if path.exists() else ""
 
 
-def _install_blueprint(hass):
-    src = Path(__file__).parent / "blueprints" / "indicator.yaml"
-    target = Path(hass.config.path("blueprints", "automation", BLUEPRINT))
+def _install_blueprint(hass, *, feedback_only=False):
+    # A separate path lets existing migrated automations and edited local
+    # blueprints keep their exact behavior and original service.
+    filename = "indicator_feedback.yaml" if feedback_only else "indicator.yaml"
+    src = Path(__file__).parent / "blueprints" / filename
+    target = Path(hass.config.path("blueprints", "automation", "terncy", filename))
     content = src.read_text(encoding="utf-8")
     if target.exists():
         if _read_file(target) != content:

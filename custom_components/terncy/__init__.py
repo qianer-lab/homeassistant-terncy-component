@@ -1,5 +1,6 @@
 """The Terncy integration."""
 
+from functools import partial
 import logging
 
 from homeassistant.config_entries import ConfigEntry
@@ -40,10 +41,12 @@ if HAS_EVENT_PLATFORM:
 async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     """Set up the Terncy integration."""
     register_native_binding_service(hass)
-    try:
-        await hass.async_add_executor_job(_install_blueprint, hass)
-    except Exception as error:
-        _LOGGER.warning("Indicator blueprint was not installed (%s)", type(error).__name__)
+    for feedback_only in (False, True):
+        try:
+            await hass.async_add_executor_job(partial(_install_blueprint, hass, feedback_only=feedback_only))
+        except Exception as error:
+            _LOGGER.warning("Indicator blueprint (%s) was not installed (%s)",
+                            "feedback" if feedback_only else "legacy", type(error).__name__)
     return True
 
 

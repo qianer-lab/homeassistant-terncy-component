@@ -13,13 +13,17 @@ from .binding import allowed_target, resolved_targets, target_state
 from .const import DOMAIN
 
 SERVICE = "native_indicator_binding"
+FEEDBACK_SERVICE = "native_indicator_feedback"
 SUFFIX = "_button_led"
-SCHEMA = vol.Schema({
+_FEEDBACK_FIELDS = {
     vol.Required("indicator"): cv.entity_id,
     vol.Required("targets"): vol.All(cv.ensure_list, [cv.entity_id], vol.Length(min=1, max=32)),
     vol.Optional("target_registry_ids", default=dict): {str: str},
     vol.Optional("aggregate", default="any"): vol.In(("any", "all")),
     vol.Optional("invert_led", default=False): cv.boolean,
+}
+FEEDBACK_SCHEMA = vol.Schema(_FEEDBACK_FIELDS)
+SCHEMA = vol.Schema({**_FEEDBACK_FIELDS,
     vol.Optional("press", default=False): cv.boolean,
     vol.Optional("entry_id", default=""): cv.string,
     vol.Optional("gateway_id", default=""): cv.string,
@@ -45,7 +49,7 @@ def resolve_indicator(hass, entity_id):
 
 
 def register_native_binding_service(hass: HomeAssistant):
-    if hass.services.has_service(DOMAIN, SERVICE):
+    if all(hass.services.has_service(DOMAIN, name) for name in (SERVICE, FEEDBACK_SERVICE)):
         return
     locks = {}
     feedback_budget = {}
@@ -53,6 +57,7 @@ def register_native_binding_service(hass: HomeAssistant):
 
     async def execute(call: ServiceCall):
         data = call.data
+        feedback_only = call.service == FEEDBACK_SERVICE
         selected = resolve_indicator(hass, data["indicator"])
         if selected is None:
             raise HomeAssistantError("Select a Terncy button indicator, not a relay")
@@ -79,10 +84,10 @@ def register_native_binding_service(hass: HomeAssistant):
                 target_ids = {t: item.id for t in targets if (item := reg.async_get(t))}
             cfg = {"targets": targets, "target_registry_ids": target_ids,
                    "aggregate": data["aggregate"]}
-            current = resolved_targets(hass, cfg)
-            if not current or not all(allowed_target(hass, t) for t in current):
+            current = resolved_targets(hass, cfg, feedback=feedback_only)
+            if not current or not all(allowed_target(hass, t, feedback=feedback_only) for t in current):
                 return
-            if data["press"]:
+            if not feedback_only and data["press"]:
                 if (data["entry_id"], data["gateway_id"], data["endpoint"], data["device_id"]) != (
                     gateway.config_entry.entry_id, gateway.unique_id, eid, device_id
                 ):
@@ -110,10 +115,10 @@ def register_native_binding_service(hass: HomeAssistant):
             for delay in (0, .4, 1.0):
                 if delay:
                     await asyncio.sleep(delay)
-                if not ready() or target_state(hass, cfg) is None:
+                if not ready() or target_state(hass, cfg, feedback=feedback_only) is None:
                     return
                 actual = await gateway.async_get_button_led(eid)
-                desired = target_state(hass, cfg)
+                desired = target_state(hass, cfg, feedback=feedback_only)
                 if not ready() or desired is None:
                     return
                 if actual is None:
@@ -130,3 +135,4 @@ def register_native_binding_service(hass: HomeAssistant):
                     return
 
     hass.services.async_register(DOMAIN, SERVICE, execute, schema=SCHEMA)
+    hass.services.async_register(DOMAIN, FEEDBACK_SERVICE, execute, schema=FEEDBACK_SCHEMA)
