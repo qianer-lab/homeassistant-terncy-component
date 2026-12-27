@@ -420,17 +420,33 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         await self.until(lambda: g.button_led_supported(EID))
         self.assertTrue(await g.async_set_button_led(EID, False))
 
-    async def test_all_switch_read_only_discovery_and_bs01_g3(self):
+    def test_bs01_g3_excluded_from_indicator_probes(self):
+        g = self.g
+        g._led_up = True
+        with patch.object(g, "_led_probe") as probe:
+            for profile, key in zip((2, 4, 6), ("01", "02", "03")):
+                eid = "0011223344556677-" + key
+                self.assertEqual(capability("TERNCY-BS01-G3", 1, profile, eid), (False, False))
+                g._led_device_seen("TERNCY-BS01-G3", {"id": "fixture-excluded", "version": 1},
+                                   {"id": eid, "profile": profile}, True)
+                self.assertFalse(g.button_led_readable(eid))
+                self.assertFalse(g.button_led_supported(eid))
+                self.assertNotIn(eid, g._led_online)
+                self.assertNotIn(eid, g._led_probes)
+                self.assertNotIn(eid, g._led_probe_retry)
+            probe.assert_not_called()
+
+    async def test_all_switch_read_only_discovery_other_bs(self):
         g = self.g
         b, _ = await self.go()
-        model = "TERNCY-BS01-G3"
+        model = "TERNCY-BS99-FIXTURE"
         keys = [EID[:-2] + n for n in ("01", "02", "03")]
         profiles = (2, 4, 6)
         b.log.clear()
         for i, (key, profile) in enumerate(zip(keys, profiles)):
             self.assertEqual(capability(model, 1, profile, key), (True, False))
             b.registers[key] = 0 if i == 1 else 1
-            g._led_device_seen(model, {"id": "fixture-bs01", "version": 1},
+            g._led_device_seen(model, {"id": "fixture-bs-other", "version": 1},
                                {"id": key, "profile": profile}, True)
         await self.until(lambda: g.button_led_supported(keys[0]) and g.button_led_supported(keys[2]))
         await self.until(lambda: keys[1] in g._led_probe_retry)

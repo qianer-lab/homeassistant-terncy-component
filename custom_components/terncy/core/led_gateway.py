@@ -32,6 +32,11 @@ def capability(model, version, profile, eid):
     m = re.fullmatch(r"[a-fA-F0-9]{16}-(\d{2})", eid)
     if not m or not isinstance(model, str) or not 1 <= int(m[1]) <= 16:
         return False, False
+    # BS01-G3 was read on all three physical endpoints without an explicit
+    # indicator value. The owner opted out of further Attr41 probing;
+    # native button discovery and event handling remain independent.
+    if model == "TERNCY-BS01-G3":
+        return False, False
     if _legacy_candidate(model, profile, m[1]):
         return True, False
     if model in READABLE:
