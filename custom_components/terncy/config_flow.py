@@ -20,6 +20,8 @@ from homeassistant.data_entry_flow import FlowResult
 from homeassistant.helpers import device_registry as dr, entity_registry as er, selector
 
 from .binding import BINDINGS, ENABLE, FOLLOW, MODES, UNBOUND_CONFIRMED, allowed_target, resolved_targets
+from .binding_migration import (MigrationError, prepare, stage_native_automations,
+    rollback_preview, rollback_migration)
 
 from .const import (
     CONF_EXPORT_DEVICE_GROUPS,
@@ -207,7 +209,60 @@ class OptionsFlowHandler(OptionsFlow):
             self.config_entry = config_entry
 
     async def async_step_init(self, user_input=None) -> FlowResult:
-        return self.async_show_menu(step_id="init", menu_options=["settings", "certificate", "button"])
+        # New LED ownership is on each device page. The legacy editor is kept
+        # only when old follow assignments still need review or migration.
+        menu = ["settings", "certificate", "migrate_bindings", "rollback_bindings"]
+        if any(isinstance(cfg, dict) and cfg.get("mode") == FOLLOW
+                for cfg in self.config_entry.options.get(BINDINGS, {}).values()):
+            menu.append("button")
+        return self.async_show_menu(step_id="init", menu_options=menu)
+
+    async def async_step_migrate_bindings(self, user_input=None) -> FlowResult:
+        errors = {}
+        try:
+            if user_input is None:
+                self._migration_snapshot = prepare(self.hass, self.config_entry, self._gateway)
+                if not self._migration_snapshot[0]:
+                    return self.async_abort(reason="no_follow_bindings")
+            elif user_input.get("confirm_migration") is True:
+                snapshot = getattr(self, "_migration_snapshot", None)
+                if snapshot is None:
+                    raise MigrationError("Migration preview missing")
+                options = await stage_native_automations(
+                    self.hass, self.config_entry, self._gateway, snapshot
+                )
+                return self.async_create_entry(title="", data=options)
+            else:
+                errors["confirm_migration"] = "confirm_migration_required"
+        except Exception as error:
+            # Never log the user's local names, IDs or generated automation.
+            _LOGGER.warning("LED binding migration stopped (%s)", type(error).__name__)
+            return self.async_abort(reason="binding_migration_failed")
+        return self.async_show_form(
+            step_id="migrate_bindings",
+            description_placeholders={"count": str(len(self._migration_snapshot[0]))},
+            data_schema=vol.Schema({vol.Required("confirm_migration", default=False): bool}),
+            errors=errors,
+        )
+
+    async def async_step_rollback_bindings(self, user_input=None) -> FlowResult:
+        try:
+            if user_input is None:
+                self._rollback_snapshot = rollback_preview(self.config_entry, self._gateway)
+                if not self._rollback_snapshot:
+                    return self.async_abort(reason="no_migrated_bindings")
+            elif user_input.get("confirm_migration") is True:
+                snapshot = getattr(self, "_rollback_snapshot", None)
+                options = await rollback_migration(self.hass, self.config_entry, self._gateway, snapshot)
+                return self.async_create_entry(title="", data=options)
+        except Exception as error:
+            _LOGGER.warning("LED binding rollback stopped (%s)", type(error).__name__)
+            return self.async_abort(reason="binding_rollback_failed")
+        return self.async_show_form(
+            step_id="rollback_bindings",
+            description_placeholders={"count": str(len(self._rollback_snapshot))},
+            data_schema=vol.Schema({vol.Required("confirm_migration", default=False): bool}),
+        )
 
     async def async_step_settings(self, user_input=None) -> FlowResult:
         options = self.config_entry.options

@@ -1,0 +1,123 @@
+blueprint:
+  name: 小燕 LED 状态联动
+  description: 让一个独立的小燕按键指示灯跟随 HA 灯或开关；一次配置多个目标。仅控制 LED，不修改原厂绑定。
+  domain: automation
+  homeassistant:
+    min_version: 2025.4.0
+  input:
+    indicator:
+      name: LED 指示灯
+      description: 选择小燕设备的 Button indicator 实体，而不是继电器开关。
+      selector:
+        entity:
+          filter:
+            - integration: terncy
+              domain: switch
+    targets:
+      name: 跟随实体
+      selector:
+        entity:
+          multiple: true
+          filter:
+            - domain: light
+            - domain: switch
+    aggregate:
+      name: 多目标状态
+      default: any
+      selector:
+        select:
+          options:
+            - label: 任一打开，指示灯亮
+              value: any
+            - label: 全部打开，指示灯亮
+              value: all
+    invert_led:
+      name: 反转指示灯（兼容旧配置）
+      default: false
+      selector:
+        boolean:
+    sync_led:
+      name: 同步 LED
+      default: true
+      selector:
+        boolean:
+    legacy:
+      name: 旧绑定迁移参数
+      description: 由迁移工具填充。新增普通状态联动时无需修改。
+      collapsed: true
+      input:
+        target_registry_ids:
+          name: 目标实体注册表 ID
+          default: {}
+          selector:
+            object:
+        single_press:
+          name: 保留旧单击联动
+          default: false
+          selector:
+            boolean:
+        entry_id:
+          name: 网关配置记录
+          default: ""
+          selector:
+            text:
+        gateway_id:
+          name: 网关
+          default: ""
+          selector:
+            text:
+        endpoint:
+          name: 按键
+          default: ""
+          selector:
+            text:
+        device_id:
+          name: 按键设备
+          default: ""
+          selector:
+            text:
+triggers:
+  - trigger: state
+    entity_id: !input targets
+    id: feedback
+  - trigger: homeassistant
+    event: start
+    id: feedback
+  - trigger: time_pattern
+    seconds: "/30"
+    id: feedback
+  - trigger: state
+    entity_id: !input indicator
+    from: unavailable
+    id: feedback
+  - trigger: event
+    event_type: terncy_led_button_pressed
+    event_data:
+      entry_id: !input entry_id
+      gateway_id: !input gateway_id
+      source: !input endpoint
+      device_id: !input device_id
+      click_times: 1
+    id: press
+variables:
+  sync_enabled: !input sync_led
+  press_enabled: !input single_press
+conditions:
+  - condition: template
+    value_template: "{{ (trigger.id == 'press' and press_enabled) or (trigger.id != 'press' and sync_enabled) }}"
+actions:
+  - action: terncy.native_indicator_binding
+    data:
+      indicator: !input indicator
+      targets: !input targets
+      target_registry_ids: !input target_registry_ids
+      aggregate: !input aggregate
+      invert_led: !input invert_led
+      press: "{{ trigger.id == 'press' }}"
+      entry_id: !input entry_id
+      gateway_id: !input gateway_id
+      endpoint: !input endpoint
+      device_id: !input device_id
+mode: queued
+max: 10
+max_exceeded: silent

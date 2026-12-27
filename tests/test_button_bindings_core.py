@@ -47,7 +47,8 @@ class NativeCoreTests(unittest.IsolatedAsyncioTestCase):
             flow.handler, flow.flow_id = entry.entry_id, "test-flow"
             menu = await flow.async_step_init()
             self.assertEqual(menu["type"],FlowResultType.MENU)
-            self.assertIn("button",menu["menu_options"])
+            self.assertNotIn("button",menu["menu_options"])
+            self.assertIn("migrate_bindings",menu["menu_options"])
             settings = await flow.async_step_settings()
             self.assertNotIn("mqtt_led_cert_sha256", settings["data_schema"]({}))
             self.assertIn("mqtt_led_cert_sha256", (await flow.async_step_certificate_manual({
