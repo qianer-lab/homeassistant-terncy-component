@@ -155,7 +155,8 @@
           "button": "Legacy button bindings (pre-migration)",
           "certificate": "MQTT certificate trust",
           "migrate_bindings": "Migrate existing HA bindings to automations",
-          "rollback_bindings": "Restore pre-migration HA bindings"
+          "rollback_bindings": "Restore pre-migration HA bindings",
+          "enable_indicators": "Convert selected LEDs to HA indicators"
         }
       },
       "settings": {
@@ -240,6 +241,14 @@
         "data": {
           "confirm_migration": "Confirm restore"
         }
+      },
+      "enable_indicators": {
+        "title": "Select indicators to expose",
+        "description": "{count} online, proved writable unassigned endpoints. Select only the indicators without native feedback binding. Reopen this menu after new-device probing; unselected indicators keep factory ownership.",
+        "data": {
+          "endpoints": "Button indicators (multiple)",
+          "no_native_led_binding_confirmed": "Confirm selected indicators have no native feedback binding"
+        }
       }
     },
     "error": {
@@ -252,7 +261,8 @@
       "certificate_inspect_required": "Explicitly choose to inspect the certificate.",
       "certificate_inspect_failed": "Inspection failed, timed out or certificate validity failed. Check the saved gateway route; trust was not changed.",
       "certificate_verification_required": "Independent verification and explicit confirmation are required.",
-      "confirm_migration_required": "Confirm migration"
+      "confirm_migration_required": "Confirm migration",
+      "indicator_selection_changed": "Select currently available, proved unassigned endpoints. The list may have changed; choose again."
     },
     "abort": {
       "enable_led_first": "Enable the indicator extension in Hub settings, then reopen Configure.",
@@ -264,7 +274,8 @@
       "no_follow_bindings": "No HA follow bindings to migrate.",
       "binding_migration_failed": "Migration not completed; old bindings remain active. Check indicator entities, automations and logs before retrying.",
       "no_migrated_bindings": "No migrated bindings to restore.",
-      "binding_rollback_failed": "Restore incomplete; check the migrated automations and logs."
+      "binding_rollback_failed": "Restore incomplete; check the migrated automations and logs.",
+      "no_unassigned_indicators": "No available proved writable unassigned indicators. Reopen after new-device probing."
     }
   },
   "selector": {

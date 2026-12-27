@@ -114,6 +114,13 @@ class NativeLedServiceTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(registry.async_get_entity_id("binary_sensor","terncy",unsupported+"_button_led_status"))
                 original_count=len(platforms[0].entities)
                 self.assertEqual(len(set(led_ids.values())),2)
+                self.assertIn("Panel · Key 1", hass.states.get(led_ids[key1]).name)
+                self.assertIn("Panel · Key 2", hass.states.get(led_ids[key2]).name)
+                user_entity=registry.async_get(led_ids[key1])
+                registry.async_update_entity(led_ids[key1], name="Fixture custom indicator")
+                await hass.async_block_till_done()
+                self.assertEqual(registry.async_get(led_ids[key1]).name,"Fixture custom indicator")
+                self.assertEqual(registry.async_get(led_ids[key1]).id,user_entity.id)
                 self.assertNotIn("write",broker.log)
                 for k,entity_id in led_ids.items():
                     await hass.services.async_call("switch","turn_on",{"entity_id":entity_id},blocking=True)

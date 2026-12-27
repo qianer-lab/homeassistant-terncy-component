@@ -130,7 +130,8 @@
           "button": "旧版按键联动（待迁移）",
           "certificate": "MQTT 证书信任设置",
           "migrate_bindings": "迁移现有 HA 绑定到自动化",
-          "rollback_bindings": "恢复迁移前的 HA 绑定"
+          "rollback_bindings": "恢复迁移前的 HA 绑定",
+          "enable_indicators": "批量转换 HA 指示灯"
         }
       },
       "settings": {
@@ -215,6 +216,14 @@
         "data": {
           "confirm_migration": "确认恢复"
         }
+      },
+      "enable_indicators": {
+        "title": "选择要转换的指示灯",
+        "description": "已发现 {count} 个在线、已验证可写且未分配的按键。仅转换勾选项，确认均无原厂反馈绑定；新设备自动探测后可再打开此菜单。未选按键保持原厂模式。",
+        "data": {
+          "endpoints": "按键指示灯（多选）",
+          "no_native_led_binding_confirmed": "确认所选指示灯均无原厂反馈绑定"
+        }
       }
     },
     "error": {
@@ -227,7 +236,8 @@
       "certificate_inspect_required": "请明确选择读取证书。",
       "certificate_inspect_failed": "读取失败、超时或证书有效期无效；检查已保存的网关地址。未改变信任设置。",
       "certificate_verification_required": "必须独立核验并明确确认。",
-      "confirm_migration_required": "请确认迁移"
+      "confirm_migration_required": "请确认迁移",
+      "indicator_selection_changed": "请选择当前已验证、可用的未分配按键。列表刚更新，请重新选择。"
     },
     "abort": {
       "enable_led_first": "先在网关设置中启用本地指示灯扩展，然后重新打开配置。",
@@ -239,7 +249,8 @@
       "no_follow_bindings": "没有需要迁移的 HA 联动绑定。",
       "binding_migration_failed": "迁移未完成，旧绑定仍有效。请检查指示灯实体、自动化和日志后重试。",
       "no_migrated_bindings": "没有可恢复的绑定。",
-      "binding_rollback_failed": "恢复未完成，请检查迁移自动化和日志。"
+      "binding_rollback_failed": "恢复未完成，请检查迁移自动化和日志。",
+      "no_unassigned_indicators": "当前没有已验证可写的未分配指示灯。新增设备探测后重新打开配置。"
     }
   },
   "selector": {
