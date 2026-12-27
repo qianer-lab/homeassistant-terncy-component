@@ -51,3 +51,34 @@ native_indicator_binding:
       advanced: true
       selector:
         text:
+
+native_indicator_feedback:
+  name: Indicator feedback only
+  description: Read selected HA entity states and update only an independent Terncy indicator. No source-device actions.
+  fields:
+    indicator:
+      required: true
+      selector:
+        entity:
+          filter:
+            - domain: switch
+              integration: terncy
+    targets:
+      required: true
+      selector:
+        entity:
+          multiple: true
+          filter:
+            - domain: light
+            - domain: switch
+            - domain: fan
+            - domain: cover
+            - domain: binary_sensor
+            - domain: input_boolean
+    aggregate:
+      selector:
+        select:
+          options: [any, all]
+    invert_led:
+      selector:
+        boolean:

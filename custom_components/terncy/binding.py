@@ -19,7 +19,8 @@ BINDINGS = "button_led_bindings"
 UNBOUND_CONFIRMED = "no_native_led_binding_confirmed"
 FOLLOW = "follow"
 MODES = ("factory", "independent", FOLLOW)
-DOMAINS = {"light", "switch"}
+DOMAINS = frozenset({"light", "switch"})  # legacy targets with optional press control
+FEEDBACK_DOMAINS = DOMAINS | {"cover", "fan", "binary_sensor", "input_boolean"}
 RECONCILE_INTERVAL = timedelta(seconds=30)
 
 
@@ -32,23 +33,31 @@ def led_mode(cfg, gateway_id):
     return "factory"
 
 
-def allowed_target(hass, entity_id):
+def _registry_source_allowed(item, feedback):
+    # Even in the read-only blueprint, never accept groups or a Terncy
+    # relay/indicator switch (including the destination LED) as feedback.
+    return (item.platform != "group" and
+            (item.platform != DOMAIN or (feedback and item.domain in
+             {"cover", "fan", "binary_sensor", "input_boolean"})))
+
+
+def allowed_target(hass, entity_id, *, feedback=False):
     """Validate backend as well as the picker: no Terncy relay/LED, groups or wildcard."""
     if not isinstance(entity_id, str) or not valid_entity_id(entity_id):
         return False
-    if entity_id.partition(".")[0] not in DOMAINS:
+    if entity_id.partition(".")[0] not in (FEEDBACK_DOMAINS if feedback else DOMAINS):
         return False
     item = er.async_get(hass).async_get(entity_id)
     state = hass.states.get(entity_id)
     return (
         state is not None
-        and item is not None and item.platform not in (DOMAIN, "group")
+        and item is not None and _registry_source_allowed(item, feedback)
         and not item.disabled_by
         and "entity_id" not in state.attributes
     )
 
 
-def resolved_targets(hass, binding):
+def resolved_targets(hass, binding, *, feedback=False):
     """Resolve immutable registry IDs, not names that can be renamed and reused."""
     targets = binding.get("targets")
     if not isinstance(targets, list) or not targets or len(targets) > 32:
@@ -59,20 +68,29 @@ def resolved_targets(hass, binding):
     for original in targets:
         key = ids.get(original)
         item = reg.async_get(key) if isinstance(key, str) else None
-        if item is None or item.id != key or item.disabled_by or item.platform in (DOMAIN, "group"):
+        if item is None or item.id != key or item.disabled_by or not _registry_source_allowed(item, feedback):
             return None
-        if item.entity_id.partition(".")[0] not in DOMAINS:
+        if item.entity_id.partition(".")[0] not in (FEEDBACK_DOMAINS if feedback else DOMAINS):
             return None
         result.append(item.entity_id)
     return result
 
 
-def target_state(hass, binding, *, for_control=False):
-    """Return True/False/None, never mistake missing/unknown for light OFF."""
-    targets = resolved_targets(hass, binding)
-    if not targets or not all(allowed_target(hass, target) for target in targets):
+def target_state(hass, binding, *, for_control=False, feedback=False):
+    """Three-valued aggregation; normalize terminal cover states only for feedback."""
+    if for_control and feedback:
+        return None  # the expanded source set is never an actuator target
+    targets = resolved_targets(hass, binding, feedback=feedback)
+    if not targets or not all(allowed_target(hass, t, feedback=feedback) for t in targets):
         return None
-    values = [hass.states.get(target).state for target in targets]
+    values = []
+    for entity_id in targets:
+        value = hass.states.get(entity_id).state
+        if feedback and entity_id.startswith("cover."):
+            # Absolute position, elapsed time and action requests are not
+            # authoritative. An intermediate opening/closing value stays unknown.
+            value = {"open": "on", "closed": "off"}.get(value)
+        values.append(value)
     unknown = any(value not in ("on", "off") for value in values)
     if for_control and unknown:
         return None  # do not start a partial command against unavailable loads

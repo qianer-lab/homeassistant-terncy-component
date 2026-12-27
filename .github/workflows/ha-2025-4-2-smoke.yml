@@ -7,6 +7,7 @@ name: HA 2025.4.2 native compatibility smoke
       - candidate/v1.0.60-stock-sdk-led-m1-name-sync
       - candidate/v1.0.60-m1-led-responsiveness
       - candidate/v1.0.60-m1-led-blueprint-onboarding
+      - candidate/v1.0.60-m1-m3-multidevice-feedback
 permissions:
   contents: read
 jobs:
@@ -86,6 +87,25 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: terncy-v1.0.60-sdk0.4.1-led-blueprint-onboarding
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Package verified M3 feedback-only candidate
+        if: github.ref_name == 'candidate/v1.0.60-m1-m3-multidevice-feedback'
+        run: |
+          mkdir -p dist
+          git archive --format=zip --prefix=custom_components/terncy/ --output=dist/terncy-v1.0.60-sdk0.4.1-m3-multidevice-feedback.zip HEAD:custom_components/terncy
+          cp docs/qa/led-probe-stability.zh.md dist/INSTALL.zh.md
+          cp docs/qa/native-led-blueprint.zh.md dist/BLUEPRINT.zh.md
+          cp docs/qa/m3-multidevice-feedback.zh.md dist/M3.zh.md
+          cd dist
+          sha256sum terncy-v1.0.60-sdk0.4.1-m3-multidevice-feedback.zip > SHA256SUMS
+      - name: Upload verified M3 feedback-only candidate
+        if: github.ref_name == 'candidate/v1.0.60-m1-m3-multidevice-feedback'
+        uses: actions/upload-artifact@v4
+        with:
+          name: terncy-v1.0.60-sdk0.4.1-m3-multidevice-feedback
           path: dist/
           if-no-files-found: error
           retention-days: 7

@@ -1,0 +1,64 @@
+blueprint:
+  name: 小燕 LED 多设备状态跟随
+  description: 只读取选定实体的 HA 状态，控制独立的小燕按键指示灯，不会操作目标设备或修改原厂绑定。窗帘 open/closed 对应亮/灭；运动中不判作开或关。其他支持对象按 on/off 判断。
+  domain: automation
+  homeassistant:
+    min_version: 2025.4.0
+  input:
+    indicator:
+      name: LED 指示灯
+      description: 选择小燕设备的独立按键指示灯，而不是继电器。
+      selector:
+        entity:
+          filter:
+            - integration: terncy
+              domain: switch
+    targets:
+      name: 观察实体（只读）
+      description: 仅选择已注册的单个设备实体或开关辅助项。不要选择分组、场景或指示灯自身。
+      selector:
+        entity:
+          multiple: true
+          filter:
+            - domain: light
+            - domain: switch
+            - domain: cover
+            - domain: fan
+            - domain: binary_sensor
+            - domain: input_boolean
+    aggregate:
+      name: 多目标规则
+      default: any
+      selector:
+        select:
+          options:
+            - label: 任一已确认打开，LED 亮
+              value: any
+            - label: 全部已确认打开，LED 亮
+              value: all
+    invert_led:
+      name: 反转 LED
+      default: false
+      selector:
+        boolean:
+triggers:
+  - trigger: state
+    entity_id: !input targets
+    to: null
+  - trigger: homeassistant
+    event: start
+  - trigger: time_pattern
+    seconds: "/30"
+  - trigger: state
+    entity_id: !input indicator
+    from: unavailable
+actions:
+  - action: terncy.native_indicator_feedback
+    data:
+      indicator: !input indicator
+      targets: !input targets
+      aggregate: !input aggregate
+      invert_led: !input invert_led
+mode: queued
+max: 10
+max_exceeded: silent
