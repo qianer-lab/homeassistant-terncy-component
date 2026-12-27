@@ -1,0 +1,53 @@
+native_indicator_binding:
+  name: Native indicator binding
+  description: Execute LED follow or migrated button action on an independent Terncy indicator. Intended for the bundled automation blueprint.
+  fields:
+    indicator:
+      name: Indicator switch
+      required: true
+      selector:
+        entity:
+          filter:
+            - integration: terncy
+              domain: switch
+    targets:
+      name: Watched entities
+      required: true
+      selector:
+        entity:
+          multiple: true
+          filter:
+            - domain: light
+            - domain: switch
+    aggregate:
+      name: Aggregation
+      selector:
+        select:
+          options: [any, all]
+    invert_led:
+      selector:
+        boolean:
+    target_registry_ids:
+      advanced: true
+      selector:
+        object:
+    press:
+      advanced: true
+      selector:
+        boolean:
+    entry_id:
+      advanced: true
+      selector:
+        text:
+    gateway_id:
+      advanced: true
+      selector:
+        text:
+    endpoint:
+      advanced: true
+      selector:
+        text:
+    device_id:
+      advanced: true
+      selector:
+        text:

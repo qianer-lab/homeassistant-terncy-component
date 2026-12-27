@@ -9,6 +9,8 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.device_registry import CONNECTION_NETWORK_MAC, DeviceEntry
 
 from .binding import BINDINGS, ENABLE, ButtonBindings
+from .native_binding import register_native_binding_service
+from .binding_migration import _install_blueprint
 from .const import (
     CONF_EXPORT_DEVICE_GROUPS,
     CONF_EXPORT_SCENES,
@@ -37,7 +39,11 @@ if HAS_EVENT_PLATFORM:
 
 async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     """Set up the Terncy integration."""
-    # _LOGGER.debug("async_setup %s", config)
+    register_native_binding_service(hass)
+    try:
+        await hass.async_add_executor_job(_install_blueprint, hass)
+    except Exception as error:
+        _LOGGER.warning("Indicator blueprint was not installed (%s)", type(error).__name__)
     return True
 
 
