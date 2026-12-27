@@ -152,6 +152,32 @@ class NativeNameSyncTests(unittest.IsolatedAsyncioTestCase):
         await self.gw._name_refresh_task
         self.assertEqual(self.dr.async_get(original.id).name, "父名称更新-03")
 
+    async def test_new_switch_event_discovers_missing_endpoint_only(self):
+        self.receive("Original panel", "Key 1")
+        runtime = self.gw.parsed_devices[EID]
+        runtime.update_state = Mock()
+        runtime.set_available = Mock()
+        self.gw._led_device_seen.reset_mock()
+        before_add = self.add_entity.call_count
+        fresh = snapshot("New panel", "Key 1")
+        new_eid = "000000000000beef-01"
+        fresh["id"] = new_eid[:-2] + "00"
+        fresh["services"][0]["id"] = new_eid
+        self.gw._fetch_data = AsyncMock(return_value=[snapshot("Original panel", "Key 1"), fresh])
+        notice = [{"type":"device","id":fresh["id"]}]
+        self.gw._on_entity_created(notice)
+        self.gw._on_entity_created(notice)
+        await self.gw._name_refresh_task
+        self.gw._fetch_data.assert_awaited_once_with("device")
+        self.assertIn(new_eid, self.gw.parsed_devices)
+        self.assertEqual(self.gw.led_button_label(new_eid), "New panel · Key 1")
+        self.assertEqual(self.gw.led_button_label(EID), "Original panel · Key 1")
+        runtime.update_state.assert_not_called()
+        runtime.set_available.assert_not_called()
+        self.gw._led_device_seen.assert_called_once()
+        self.assertGreater(self.add_entity.call_count, before_add)
+        self.gw.api.set_attribute.assert_not_awaited()
+
     async def test_shared_or_disconnected_gateway_is_not_renamed(self):
         original = self.receive("Panel", "Service name")
         shared = self.dr.async_update_device(original.id, add_config_entry_id=self.other.entry_id)

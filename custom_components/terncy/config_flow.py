@@ -42,6 +42,43 @@ else:
 _LOGGER = logging.getLogger(__name__)
 
 
+def eligible_indicator_endpoints(gateway, options):
+    """Only current, proved, writable, unassigned indicators; never guess native ownership."""
+    if gateway is None or options.get(ENABLE) is not True:
+        return []
+    stored = options.get(BINDINGS, {})
+    if not isinstance(stored, dict):
+        return []
+    eligible = []
+    for eid in gateway.parsed_devices:
+        old = stored.get(eid)
+        if ((old is None or (isinstance(old, dict) and old.get("mode") == "factory"))
+                and gateway.button_led_mode(eid) == "factory"
+                and gateway.button_led_can_write(eid)
+                and gateway.button_led_available(eid)):
+            eligible.append(eid)
+    return sorted(eligible)
+
+
+def batch_indicator_options(gateway, options, endpoints, confirmed, offered):
+    """Atomic local options only. No LED/network write or gateway-native unbinding."""
+    if confirmed is not True:
+        raise ValueError("confirmation")
+    if (not isinstance(endpoints, list) or not endpoints
+            or any(not isinstance(e, str) for e in endpoints)
+            or len(set(endpoints)) != len(endpoints)
+            or not set(endpoints) <= set(offered)
+            or not set(endpoints) <= set(eligible_indicator_endpoints(gateway, options))):
+        raise ValueError("selection")
+    bindings = dict(options.get(BINDINGS, {}))
+    for eid in endpoints:
+        bindings[eid] = {
+            "mode": "independent", "gateway_id": gateway.unique_id,
+            UNBOUND_CONFIRMED: True,
+        }
+    return {**options, BINDINGS: bindings}
+
+
 async def _start_discovery(mgr):
     await mgr.start_discovery()
 
@@ -211,11 +248,56 @@ class OptionsFlowHandler(OptionsFlow):
     async def async_step_init(self, user_input=None) -> FlowResult:
         # New LED ownership is on each device page. The legacy editor is kept
         # only when old follow assignments still need review or migration.
-        menu = ["settings", "certificate", "migrate_bindings", "rollback_bindings"]
+        menu = ["settings", "certificate", "enable_indicators", "migrate_bindings", "rollback_bindings"]
         if any(isinstance(cfg, dict) and cfg.get("mode") == FOLLOW
                 for cfg in self.config_entry.options.get(BINDINGS, {}).values()):
             menu.append("button")
         return self.async_show_menu(step_id="init", menu_options=menu)
+
+    async def async_step_enable_indicators(self, user_input=None) -> FlowResult:
+        """Repeatable selection for new devices, separate from legacy migration."""
+        gateway = self._gateway
+        options = self.config_entry.options
+        if options.get(ENABLE) is not True:
+            return self.async_abort(reason="enable_led_first")
+        if gateway is None:
+            return self.async_abort(reason="gateway_not_ready")
+        available = eligible_indicator_endpoints(gateway, options)
+        if not available:
+            return self.async_abort(reason="no_unassigned_indicators")
+        errors = {}
+        if user_input is not None:
+            if getattr(self, "_indicator_gateway", None) is not gateway:
+                errors["endpoints"] = "indicator_selection_changed"
+            else:
+                try:
+                    updated = batch_indicator_options(gateway, options,
+                        user_input.get("endpoints"), user_input.get(UNBOUND_CONFIRMED),
+                        getattr(self, "_indicator_offered", ()))
+                except ValueError as error:
+                    if str(error) == "confirmation":
+                        errors[UNBOUND_CONFIRMED] = "check_native_binding"
+                    else:
+                        errors["endpoints"] = "indicator_selection_changed"
+                else:
+                    return self.async_create_entry(title="", data=updated)
+        self._indicator_gateway = gateway
+        self._indicator_offered = tuple(available)
+        reg = dr.async_get(self.hass)
+        choices = []
+        for eid in available:
+            device = reg.async_get_device(identifiers={(DOMAIN, eid)})
+            label = gateway.led_button_label(eid)
+            if device and device.name_by_user:
+                label = f"{device.name_by_user} · {label}"
+            choices.append({"value": eid, "label": label})
+        return self.async_show_form(step_id="enable_indicators", errors=errors,
+            description_placeholders={"count": str(len(available))},
+            data_schema=vol.Schema({
+                vol.Required("endpoints", default=[]): selector.SelectSelector({
+                    "options": choices, "multiple": True, "mode": "dropdown"}),
+                vol.Required(UNBOUND_CONFIRMED, default=False): bool,
+            }))
 
     async def async_step_migrate_bindings(self, user_input=None) -> FlowResult:
         errors = {}

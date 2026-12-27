@@ -106,6 +106,20 @@ def _reported_device_name(device_data, svc, *, allow_missing_child=False):
     return None
 
 
+def _led_label(device_data, svc):
+    """Local default indicator label, distinct from gateway and child names."""
+    eid = svc["id"]
+    parent = device_data.get("name")
+    child = svc.get("name")
+    parent = parent.strip() if isinstance(parent, str) else ""
+    child = child.strip() if isinstance(child, str) else ""
+    if parent and child and child != parent:
+        return child if child.startswith(parent) else f"{parent} · {child}"
+    if parent:
+        return f"{parent} · {eid[-2:]}"
+    return f"{child} · {eid[-7:]}" if child else eid
+
+
 class TerncyGateway(GatewayLed):
     """Represents a Terncy Gateway."""
 
@@ -117,6 +131,8 @@ class TerncyGateway(GatewayLed):
         self._name_refresh_task = None
         self._name_refresh_pending = False
         self._name_refresh_generation = 0
+        self._name_refresh_discover = False
+        self._led_labels = {}
 
         self.parsed_devices: dict[str, TerncyDevice] = {}  # key: eid
         self._listeners: dict[str, set[Callable[[list[AttrValue]], None]]] = {}
@@ -199,6 +215,7 @@ class TerncyGateway(GatewayLed):
     async def stop(self):
         self._stopped = True
         self._name_refresh_pending = False
+        self._name_refresh_discover = False
         self._name_refresh_generation += 1
         await self.api.stop()
         await self._led_stop_safe()
@@ -308,6 +325,7 @@ class TerncyGateway(GatewayLed):
         elif isinstance(event, Disconnected):
             self.logger.warning("Disconnected: %s", self.unique_id)
             self._name_refresh_pending = False
+            self._name_refresh_discover = False
             self._name_refresh_generation += 1
             for device in self.parsed_devices.values():
                 device.set_available(False)
@@ -432,6 +450,7 @@ class TerncyGateway(GatewayLed):
                             device_entry.name,
                         )
                     self.parsed_devices.pop(eid)
+                    self._led_labels.pop(eid, None)
                     self._led_safe(self._led_forget, eid)
 
     def _on_entity_updated(self, msg_data: EntityUpdatedMsgData):
@@ -440,7 +459,7 @@ class TerncyGateway(GatewayLed):
             if item["type"] == "scene":
                 self.setup_scene(item)
             elif item["type"] == "device":
-                self._schedule_name_refresh()
+                self._schedule_name_refresh(discover=True)
             elif item["type"] == "user":
                 self.logger.debug("type user, ignore.")
             else:
@@ -456,6 +475,8 @@ class TerncyGateway(GatewayLed):
                 self.setup_scene(item)
             elif item["type"] == "devicegroup":
                 self.setup_device_group(item)
+            elif item["type"] == "device":
+                self._schedule_name_refresh(discover=True)
             else:
                 self.logger.debug(
                     "entityCreated: **UNSUPPORTED TYPE**: %s",
@@ -514,18 +535,21 @@ class TerncyGateway(GatewayLed):
         if self._owns_name_entry(entry) and entry.name != name:
             registry.async_update_device(entry.id, name=name)
 
-    def _schedule_name_refresh(self) -> None:
+    def _schedule_name_refresh(self, *, discover=False) -> None:
         """A device update may be partial; request an authoritative read instead."""
         if self._stopped or not self.is_connected:
             return
         self._name_refresh_pending = True
+        self._name_refresh_discover |= discover
         if self._name_refresh_task is None or self._name_refresh_task.done():
             self._name_refresh_task = self.async_create_task(self._async_refresh_names())
 
     async def _async_refresh_names(self) -> None:
-        """Process device names only, without replaying states or LED discovery."""
+        """Refresh names and discover missing endpoints; never replay existing states."""
         while self._name_refresh_pending:
             self._name_refresh_pending = False
+            discover = self._name_refresh_discover
+            self._name_refresh_discover = False
             if self._stopped or not self.is_connected:
                 return
             generation = self._name_refresh_generation
@@ -544,6 +568,7 @@ class TerncyGateway(GatewayLed):
             for data in devices:
                 if not isinstance(data, dict) or not isinstance(data.get("services"), list):
                     continue
+                missing = []
                 for svc in data["services"]:
                     if not isinstance(svc, dict) or not isinstance(svc.get("id"), str):
                         continue
@@ -551,6 +576,27 @@ class TerncyGateway(GatewayLed):
                     device = self.parsed_devices.get(eid)
                     if device is not None and device.did == data.get("id"):
                         self._sync_device_name(registry, eid, _reported_device_name(data, svc))
+                        self._remember_led_label(data, svc)
+                    elif device is None and discover and isinstance(data.get("id"), str):
+                        missing.append(svc)
+                if missing:
+                    try:
+                        self.setup_device(data, missing)
+                    except Exception as exc:
+                        self.logger.debug("New endpoint discovery failed (%s)", type(exc).__name__)
+
+    def _remember_led_label(self, data, svc):
+        eid = svc["id"]
+        # Partial snapshots must not clear an already known label.
+        if eid not in self._led_labels or (isinstance(data.get("name"), str) and data["name"].strip()):
+            self._led_labels[eid] = _led_label(data, svc)
+
+    def led_button_label(self, eid):
+        return self._led_labels.get(eid, eid)
+
+    def _indicator_name(self, eid):
+        suffix = "指示灯" if self.hass.config.language.startswith("zh") else "Button indicator"
+        return f"{self.led_button_label(eid)} · {suffix}"
 
     def setup_device(self, device_data: PhysicalDeviceData, svc_list: list[SvcData]):
         """Got device data, create devices if not exist or update states."""
@@ -593,6 +639,7 @@ class TerncyGateway(GatewayLed):
 
         for svc in svc_list:
             eid = svc["id"]
+            self._remember_led_label(device_data, svc)
             name = _reported_device_name(device_data, svc)
             attributes = svc.get("attributes", [])
 
@@ -682,7 +729,7 @@ class TerncyGateway(GatewayLed):
                 translation_key="button_led_cancel", icon="mdi:link-variant-off", entity_category=EntityCategory.CONFIG))
         if self.button_led_can_write(eid) and self.button_led_mode(eid) in ("independent", "follow"):
             descriptions.append(TerncySwitchDescription(key="button_led", sub_key="button_led",
-                name="Button indicator", icon="mdi:led-on", value_attr="terncyButtonLed"))
+                name=self._indicator_name(eid), has_entity_name=False, icon="mdi:led-on", value_attr="terncyButtonLed"))
         entities = self._led_entities.setdefault(eid, {})
         for description in descriptions:
             if description.key in entities:
